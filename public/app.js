@@ -1,6 +1,8 @@
 import { Tracker, splitAtJumps } from './tracker.js';
 import { analyzeTrack, scoreTrack, trimLeadIn, homography, applyH, localVelocities } from './analysis.js';
-import { initSim, refreshSim, simFromVideo } from './simui.js';
+import { splitAtBat, findPlays, offTheBat } from './batting.js';
+import { demo } from './demo.js';
+import { initSim, refreshSim, simFromVideo, carryFrom } from './simui.js';
 import { buildRack, syncRack } from './balls.js';
 import { niceStep } from './scene.js';
 import { pal, font, onThemeChange } from './theme.js';
@@ -27,7 +29,7 @@ const CORNER_NAMES = ['far-left', 'far-right', 'near-right', 'near-left'];
 const S = {
   preset: 'cricket', diam: 7.2, ballistic: true, slow: 1, fps: 30, thresh: 28, maxSize: 2, res: 480, units: 'kmh',
   scaleLen: 20.12, lenUnit: 'm', fieldW: '', fieldL: '', cols: 3, rows: 3, scale: null, field: null,
-  autoTrack: true, stabilize: true, isoView: false, ignore: [], rate: 1,
+  autoTrack: true, stabilize: true, isoView: false, ignore: [], rate: 1, batting: true,
 };
 // Session state.
 const R = {
@@ -35,6 +37,7 @@ const R = {
   seed: null, trimA: null, trimB: null, manual: [], tracks: [], trackIdx: 0, result: null, fh: null,
   analyzing: false, cancel: false, live: false, liveActive: [], recorder: null, history: [], dirty: true, tab: 'setup',
   hudHold: 0, lastTab: 'setup',
+  raw: null, hitMark: null, part: 'hit', play: null, recent: [], // cricket: see batting.js
 };
 
 try { Object.assign(S, JSON.parse(localStorage.getItem('throwTracker') || '{}')); } catch { }
@@ -47,6 +50,7 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : 0; };
 const lenMeters = () => (+S.scaleLen || 0) * LEN_TO_M[S.lenUnit];
 const setDirty = () => { R.dirty = true; };
+const batting = () => S.preset === 'cricket' && S.batting;
 
 function fmtSpeed(mps, res) {
   if (!res || res.units !== 'm') return `${Math.round(mps)} px/s`;
@@ -171,6 +175,7 @@ video.addEventListener('error', () => {
 
 function resetAnalysis() {
   R.seed = null; R.trimA = null; R.trimB = null; R.manual = []; R.tracks = []; R.result = null; R.liveActive = [];
+  R.raw = null; R.hitMark = null; R.play = null; R.recent = [];
   R.autoMask = null; R.isoImage = null;
   updateTrackLabels(); renderResult();
 }
@@ -332,11 +337,41 @@ async function analyze() {
   R.isoImage = null;
   for (const f of frameBlobs) tracker.associate(tracker.filterBlobs(f.blobs), f.t);
 
+  R.raw = { tracks: tracker.finish(), sc, big: Math.max(pw, ph) };
+
+  R.liveActive = []; R.debugBlobs = null;
+  R.analyzing = false;
+  $('progress').hidden = true;
+  $('btnAnalyze').disabled = false;
+  banner('');
+  buildTracks();
+  if (!R.tracks.length) {
+    flash('No moving object found. Try: trim to the throw, lower Motion sensitivity, tap the ball first, or track it by hand.', 9000);
+  } else switchTab('results');
+}
+
+// Turn what the tracker followed into a ranked list of objects. In cricket, a delivery and the hit
+// that came off it become one entry: {pts, ball, hit, contact}.
+function buildTracks() {
+  const raw = R.raw;
+  R.tracks = []; R.trackIdx = 0;
+  if (!raw) { computeResult(); return; }
   const diag = Math.hypot(R.vw, R.vh);
-  let tracks = tracker.finish()
-    .map(tr => ({ pts: toVideoPts(tr, sc), slow: S.slow }))
-    .map(tr => ({ ...tr, score: scoreTrack(tr.pts) }))
-    .filter(tr => tr.score > 0 && dist(tr.pts[0], tr.pts[tr.pts.length - 1]) > 0.03 * diag);
+  let tracks, pieces = [];
+  if (raw.manual) {
+    tracks = [{ pts: raw.manual, slow: S.slow, manual: true, score: 1 }];
+    if (batting()) pieces = splitAtBat(raw.manual, Math.max(R.vw, R.vh));
+  } else {
+    tracks = raw.tracks
+      .map(tr => ({ pts: toVideoPts(tr, raw.sc), slow: S.slow }))
+      .map(tr => ({ ...tr, score: scoreTrack(tr.pts) }))
+      .filter(tr => tr.score > 0 && dist(tr.pts[0], tr.pts[tr.pts.length - 1]) > 0.03 * diag);
+    if (batting()) pieces = raw.tracks.flatMap(tr => splitAtBat(tr.pts.map(p => ({ ...p, mt: p.t })), raw.big)).map(pts => toVideoPts({ pts }, raw.sc));
+  }
+  const plays = findPlays(pieces, { big: Math.max(R.vw, R.vh), slow: S.slow, mark: R.hitMark, minPts: raw.manual ? 3 : 4 }).map(p => playTrack(p, S.slow, !!raw.manual));
+  // Drop the tracks those were made from.
+  const seen = new Set(plays.flatMap(p => p.pts.map(q => `${q.mt},${q.x}`)));
+  tracks = plays.concat(tracks.filter(tr => tr.pts.filter(q => seen.has(`${q.mt},${q.x}`)).length < 0.3 * tr.pts.length));
   if (R.seed) {
     const seed = R.seed;
     for (const tr of tracks) {
@@ -345,36 +380,76 @@ async function analyze() {
     }
     tracks.sort((a, b) => ((a.seedDist < 0.06 * diag ? 0 : 1) - (b.seedDist < 0.06 * diag ? 0 : 1)) || b.score - a.score);
   } else tracks.sort((a, b) => b.score - a.score);
-  tracks = tracks.slice(0, 10);
-
-  R.liveActive = []; R.debugBlobs = null;
-  R.analyzing = false;
-  $('progress').hidden = true;
-  $('btnAnalyze').disabled = false;
-  banner('');
-  R.tracks = tracks; R.trackIdx = 0;
+  R.tracks = tracks.slice(0, 10);
   computeResult();
-  if (!tracks.length) {
-    flash('No moving object found. Try: trim to the throw, lower Motion sensitivity, tap the ball first, or track it by hand.', 9000);
-  } else switchTab('results');
+}
+const playTrack = (p, slow, manual) => ({
+  pts: [...(p.ball || []), ...p.hit], ball: p.ball, hit: p.hit, contact: p.contact, slow, manual,
+  score: scoreTrack(p.hit) + (p.ball ? scoreTrack(p.ball) : 0),
+});
+
+// Where the ground is in the picture, in px down: where the ball pitched, or else a level scale
+// line drawn below the bat. Null if neither tells us.
+function groundY(ball, contact) {
+  if (ball && ball.landingKind === 'bounce') return ball.land.y;
+  if (!S.scale) return null;
+  const [a, b] = S.scale.map(toPx);
+  return Math.abs(b.y - a.y) < 0.18 * Math.abs(b.x - a.x) && Math.min(a.y, b.y) > contact.y ? (a.y + b.y) / 2 : null;
+}
+
+// Measure a hit from the moment of contact, not from where the ball was first seen again.
+function finishHit(res, tr, ball) {
+  const k = res.ppm ? 1 / res.ppm : 1, slow = tr.slow || 1, c = { ...tr.contact, t: tr.contact.mt / slow };
+  const v = offTheBat(tr.hit, tr.contact, slow, S.ballistic), g = groundY(ball, c);
+  res.part = 'hit';
+  res.start = c;
+  res.releaseSpeed = Math.hypot(v.x, v.y) * k;
+  res.peakSpeed = Math.max(res.releaseSpeed, res.landSpeed);
+  res.launchAngle = Math.atan2(-v.y, Math.abs(v.x)) * 180 / Math.PI;
+  res.flightTime = res.land.t - c.t;
+  res.horizDist = Math.abs(res.land.x - c.x) * k;
+  res.apexHeight = Math.max(0, c.y - res.apex.y) * k;
+  const h = g != null && res.units === 'm' ? (g - c.y) * k : null;
+  res.contactHeight = h != null && h >= 0 && h < 3 ? h : null;
+  res.back = ball ? Math.sign(v.x) !== Math.sign(ball.land.x - ball.start.x) : null;
+  // The ball often leaves the picture first, so work out where it would have come down.
+  res.carry = res.units === 'm' && res.landingKind === 'end' ? carryFrom(res.releaseSpeed, res.launchAngle, res.contactHeight ?? 0.8) : null;
+}
+function finishBall(res, tr) {
+  const k = res.ppm ? 1 / res.ppm : 1, slow = tr.slow || 1, last = tr.ball.slice(-5).map(p => ({ ...p, t: p.mt / slow }));
+  const v = localVelocities(last, 5).pop();
+  res.part = 'ball';
+  res.batSpeed = Math.hypot(v.x, v.y) * k;
+  res.toBat = tr.contact.mt / slow - res.start.t;
+  res.pitched = res.landingKind === 'bounce' ? Math.abs(res.land.x - tr.contact.x) * k : null;
 }
 
 function computeResult() {
+  R.play = null;
   const tr = R.tracks[R.trackIdx];
   if (!tr) { R.result = null; renderResult(); setDirty(); return; }
   const pts = tr.pts.map(p => ({ ...p, t: p.mt / (tr.slow || 1) }));
   const ppm = getPPM(pts);
-  const res = analyzeTrack(pts, { ppm: ppm.ppm, ballistic: S.ballistic });
-  if (res) {
+  const measure = (list, finish) => {
+    const res = analyzeTrack(list, { ppm: ppm.ppm, ballistic: S.ballistic });
+    if (!res) return null;
     res.ppmSource = ppm.source;
     res.ppm = ppm.ppm;
     res.slow = tr.slow || 1;
+    res.manual = !!tr.manual;
+    if (finish) finish(res);
     res.zStart = zoneOf(res.start);
     res.zLand = zoneOf(res.land);
     res.zEnd = zoneOf(res.end);
-    res.manual = !!tr.manual;
-  }
-  R.result = res;
+    return res;
+  };
+  if (tr.hit) {
+    const time = list => list.map(p => ({ ...p, t: p.mt / (tr.slow || 1) }));
+    const ball = tr.ball && measure(time(tr.ball), res => finishBall(res, tr));
+    const hit = measure(time(tr.hit), res => finishHit(res, tr, ball));
+    if (hit) R.play = { ball, hit, contact: tr.contact };
+    R.result = R.part === 'ball' && ball ? ball : hit;
+  } else R.result = measure(pts);
   renderResult();
   setDirty();
 }
@@ -476,7 +551,32 @@ function stopLive() {
   $('btnLive').classList.add('primary');
 }
 
+// Live: the delivery and the hit arrive as separate tracks a moment apart. Pair them up, and
+// replace the delivery's own line in the list. Returns true if this track completed a hit.
+function liveHit(parts, sc, big) {
+  const fresh = parts.flatMap(p => splitAtBat(p.map(q => ({ ...q, mt: q.t })), big)).map(p => toVideoPts({ pts: p }, sc));
+  if (!fresh.length) return false;
+  const now = Math.max(...fresh.map(p => p[p.length - 1].mt));
+  R.recent = R.recent.filter(p => now - p[p.length - 1].mt < 4).concat(fresh);
+  const play = findPlays(R.recent, { big: Math.max(R.vw, R.vh) }).find(p => fresh.includes(p.from[1]));
+  if (!play) return false;
+  R.recent = R.recent.filter(p => !play.from.includes(p));
+  R.tracks = [playTrack(play, 1)];
+  R.trackIdx = 0; R.part = 'hit';
+  computeResult();
+  if (!R.play || !R.play.ball) return false;
+  const { ball, hit } = R.play, [a, b] = [play.ball[0].mt, play.ball[play.ball.length - 1].mt];
+  R.history = R.history.filter(h => !(h.at >= a - 0.5 && h.at <= b));
+  R.history.unshift({ when: new Date(), at: a, speed: fmtSpeed(hit.releaseSpeed, hit), zones: `hit, bowled ${fmtSpeed(ball.releaseSpeed, ball)}` });
+  renderHistory();
+  $('hudSpeed').textContent = fmtSpeed(hit.releaseSpeed, hit);
+  $('hudSub').textContent = `off the bat, bowled ${fmtSpeed(ball.releaseSpeed, ball)}`;
+  R.hudHold = performance.now() + 3000;
+  return true;
+}
+
 function startLive() {
+  R.recent = [];
   if (!R.stream || !R.vw) return;
   R.live = true;
   $('btnLive').textContent = 'Stop radar';
@@ -489,7 +589,9 @@ function startLive() {
   const tracker = new Tracker(pw, ph, { threshold: S.thresh, maxAreaFrac: S.maxSize / 100, maxMiss: 3, ignore: ignoreMask(pw, ph), stabilize: S.stabilize });
   const diag = Math.hypot(R.vw, R.vh);
   tracker.onClose = tr => {
-    const piece = splitAtJumps(tr.pts, Math.max(pw, ph)).sort((a, b) => b.length - a.length)[0];
+    const parts = splitAtJumps(tr.pts, Math.max(pw, ph));
+    if (batting() && liveHit(parts, sc, Math.max(pw, ph))) return;
+    const piece = parts.sort((a, b) => b.length - a.length)[0];
     if (!piece) return;
     const pts = toVideoPts({ pts: piece }, sc);
     if (pts.length < 6 || dist(pts[0], pts[pts.length - 1]) < 0.08 * diag || scoreTrack(pts) <= 0) return;
@@ -498,7 +600,7 @@ function startLive() {
     computeResult();
     const res = R.result;
     if (!res) return;
-    R.history.unshift({ when: new Date(), speed: fmtSpeed(res.releaseSpeed, res), zones: `${res.zStart.label.split(' ')[0]} to ${res.zLand.label.split(' ')[0]}` });
+    R.history.unshift({ when: new Date(), at: pts[0].mt, speed: fmtSpeed(res.releaseSpeed, res), zones: `${res.zStart.label.split(' ')[0]} to ${res.zLand.label.split(' ')[0]}` });
     renderHistory();
     $('hudSpeed').textContent = fmtSpeed(res.releaseSpeed, res);
     $('hudSub').textContent = 'last throw';
@@ -558,38 +660,11 @@ function toggleRecord() {
 }
 
 // ---------- demo clip (known speed) ----------
-async function makeDemo() {
+async function makeDemo(kind) {
   if (typeof MediaRecorder === 'undefined') { flash('This browser can’t generate the demo clip.'); return; }
-  const W = 1280, H = 720, ppm = 30, ground = 620, x0 = 120, y0 = ground - 2 * ppm;
-  const v = 30, ang = 8 * Math.PI / 180, g = 9.81, lead = 0.6, total = 2.4, e = 0.45;
-  const vx = v * Math.cos(ang), vy = v * Math.sin(ang);
-  const tHit = (vy + Math.sqrt(vy * vy + 2 * g * 2)) / g;
-  const c = document.createElement('canvas'); c.width = W; c.height = H;
-  const x = c.getContext('2d');
-  const ballAt = t => {
-    if (t < tHit) return { x: x0 + vx * t * ppm, y: y0 - (vy * t - g * t * t / 2) * ppm };
-    const tb = t - tHit, vyb = (g * tHit - vy) * e;
-    return { x: x0 + (vx * tHit + vx * 0.8 * tb) * ppm, y: ground - Math.max(0, vyb * tb - g * tb * tb / 2) * ppm };
-  };
-  const scene = t => {
-    const sky = x.createLinearGradient(0, 0, 0, ground);
-    sky.addColorStop(0, '#6aa6d8'); sky.addColorStop(1, '#bcd9ee');
-    x.fillStyle = sky; x.fillRect(0, 0, W, ground);
-    x.fillStyle = '#3f7d3a'; x.fillRect(0, ground - 40, W, H);
-    x.fillStyle = '#c9b27a'; x.fillRect(60, ground - 6, 720, 18);
-    x.fillStyle = '#fff'; x.fillRect(x0 - 2, ground - 10, 4, 26); x.fillRect(x0 + 20 * ppm - 2, ground - 10, 4, 26);
-    x.fillStyle = '#ff7a00';
-    for (const cx of [x0, x0 + 20 * ppm]) { x.beginPath(); x.moveTo(cx - 9, ground + 12); x.lineTo(cx + 9, ground + 12); x.lineTo(cx, ground - 12); x.fill(); }
-    x.fillStyle = '#123'; x.font = '20px sans-serif'; x.fillText('0 m', x0 - 14, ground + 40); x.fillText('20 m', x0 + 20 * ppm - 20, ground + 40);
-    // thrower: a big moving shape the tracker should ignore
-    const sway = Math.sin(t * 6) * 6;
-    x.fillStyle = '#20304a'; x.fillRect(x0 - 60 + sway, y0 - 40, 34, 100);
-    x.beginPath(); x.arc(x0 - 43 + sway, y0 - 55, 16, 0, Math.PI * 2); x.fill();
-    if (t >= lead) {
-      const b = ballAt(t - lead);
-      x.fillStyle = '#c1121f'; x.beginPath(); x.arc(b.x, b.y, 7, 0, Math.PI * 2); x.fill();
-    }
-  };
+  const d = demo(kind);
+  const c = document.createElement('canvas'); c.width = d.W; c.height = d.H;
+  const x = c.getContext('2d'), scene = t => d.draw(x, t);
   scene(0);
   const stream = c.captureStream(0);
   const vtrack = stream.getVideoTracks()[0];
@@ -608,7 +683,7 @@ async function makeDemo() {
       const t = (performance.now() - t0) / 1000;
       scene(t);
       if (vtrack.requestFrame) vtrack.requestFrame();
-      if (t < total) setTimeout(frame, 1000 / 60); else resolve();
+      if (t < d.total) setTimeout(frame, 1000 / 60); else resolve();
     };
     frame();
   });
@@ -616,11 +691,12 @@ async function makeDemo() {
   await done;
   stream.getTracks().forEach(tr => tr.stop());
   loadSrc(URL.createObjectURL(new Blob(chunks, { type: rec.mimeType || 'video/webm' })));
-  S.scale = [{ x: x0 / W, y: ground / H }, { x: (x0 + 20 * ppm) / W, y: ground / H }];
-  S.scaleLen = 20; S.lenUnit = 'm'; S.slow = 1; S.ballistic = true;
+  S.scale = d.scale;
+  S.scaleLen = d.len; S.lenUnit = 'm'; S.slow = 1; S.ballistic = true;
+  if (kind === 'batting') S.batting = true;
   S.field = null;
   syncInputs(); save(); updateFieldCache();
-  flash('Demo: ball released at 108 km/h (30 m/s), 8° up, from 2 m. Scale line is set on the cones.' + (S.autoTrack ? ' Tracking it now…' : ' Press Track the ball.'), 9000);
+  flash(d.message + (S.autoTrack ? ' Tracking it now…' : ' Press Track the ball.'), 9000);
   switchTab('track');
 }
 
@@ -726,7 +802,7 @@ function drawScale(u) {
   for (const p of [a, b]) { octx.moveTo(p.x - Math.cos(ang) * tk, p.y - Math.sin(ang) * tk); octx.lineTo(p.x + Math.cos(ang) * tk, p.y + Math.sin(ang) * tk); }
   octx.stroke();
   if (R.tab === 'calib') { dot(a, 9 * u, '#5ab0ff44', '#5ab0ff', u); dot(b, 9 * u, '#5ab0ff44', '#5ab0ff', u); }
-  label(`${S.scaleLen} ${S.lenUnit}`, (a.x + b.x) / 2 - 20 * u, (a.y + b.y) / 2 - 26 * u, u, '#5ab0ff');
+  if (R.tab === 'calib' || !R.play) label(`${S.scaleLen} ${S.lenUnit}`, (a.x + b.x) / 2 - 20 * u, (a.y + b.y) / 2 - 26 * u, u, '#5ab0ff');
 }
 
 function trackPosAt(pts, mt) {
@@ -740,32 +816,62 @@ function trackPosAt(pts, mt) {
   return pts[pts.length - 1];
 }
 
-function drawResult(u) {
-  const res = R.result;
-  if (!res) return;
+const short = z => z.label.split(' ')[0];
+function drawPath(res, u, color) {
   const { fx, fy, tA, tB } = res.fit;
   // after-landing path
   const post = res.points.slice(res.flight.length - 1);
   if (post.length > 1) {
-    octx.setLineDash([6 * u, 6 * u]); octx.strokeStyle = '#ffd23f99'; octx.lineWidth = 2 * u;
+    octx.setLineDash([6 * u, 6 * u]); octx.strokeStyle = color + '99'; octx.lineWidth = 2 * u;
     octx.beginPath(); post.forEach((p, i) => i ? octx.lineTo(p.x, p.y) : octx.moveTo(p.x, p.y)); octx.stroke();
     octx.setLineDash([]);
   }
-  // fitted flight
-  octx.strokeStyle = '#000000aa'; octx.lineWidth = 6 * u;
-  const curve = () => { octx.beginPath(); for (let i = 0; i <= 80; i++) { const t = tA + (tB - tA) * i / 80; i ? octx.lineTo(fx.at(t), fy.at(t)) : octx.moveTo(fx.at(t), fy.at(t)); } octx.stroke(); };
-  curve();
-  octx.strokeStyle = '#ffd23f'; octx.lineWidth = 3 * u; curve();
+  // Fitted flight, or the points themselves when no single curve fits (a ball skidding along the ground).
+  const line = res.rms > 0.5 * res.medianSize && res.part ? [...res.flight] : Array.from({ length: 81 }, (_, i) => { const t = tA + (tB - tA) * i / 80; return { x: fx.at(t), y: fy.at(t) }; });
+  if (res.part === 'hit') line.unshift(res.start);
+  const curve = () => { octx.beginPath(); line.forEach((p, i) => i ? octx.lineTo(p.x, p.y) : octx.moveTo(p.x, p.y)); octx.stroke(); };
+  octx.strokeStyle = '#000000aa'; octx.lineWidth = 6 * u; curve();
+  octx.strokeStyle = color; octx.lineWidth = 3 * u; curve();
   for (const p of res.points) dot(p, 2.5 * u, '#ffffffdd', null, u);
+}
 
+function drawLanding(res, u) {
   octx.beginPath();
   octx.ellipse(res.land.x, res.land.y, res.landRadiusPx * 1.6, res.landRadiusPx, 0, 0, Math.PI * 2);
   octx.fillStyle = '#ff5a5f55'; octx.fill(); octx.strokeStyle = '#ff5a5f'; octx.lineWidth = 2 * u; octx.stroke();
-  dot(res.start, 7 * u, '#3ddc84', '#000', u);
-  if (dist(res.end, res.land) > 10 * u) { octx.fillStyle = '#5ab0ff'; octx.fillRect(res.end.x - 6 * u, res.end.y - 6 * u, 12 * u, 12 * u); }
-  label(`Released ${fmtSpeed(res.releaseSpeed, res)}, ${res.zStart.label.split(' ')[0]}`, res.start.x + 10 * u, res.start.y - 28 * u, u, '#3ddc84');
-  label(`${res.landingKind === 'end' ? 'Last seen in flight' : 'Landed'} ${res.zLand.label.split(' ')[0]}`, res.land.x + 10 * u, res.land.y + 10 * u, u, '#ff5a5f');
-  if (dist(res.end, res.land) > 10 * u) label(`Stopped ${res.zEnd.label.split(' ')[0]}`, res.end.x - 50 * u, res.end.y + 10 * u, u, '#5ab0ff');
+}
+
+// A delivery (blue) and the hit that came off it (yellow), meeting at the bat.
+function drawPlay(u) {
+  const { ball, hit, contact } = R.play;
+  if (ball) {
+    drawPath(ball, u, '#5ab0ff');
+    dot(ball.start, 6 * u, '#5ab0ff', '#000', u);
+    label(`Bowled ${fmtSpeed(ball.releaseSpeed, ball)}`, ball.start.x - 60 * u, ball.start.y + 12 * u, u, '#5ab0ff');
+    if (ball.landingKind === 'bounce') { drawLanding(ball, u); label('Pitched', ball.land.x - 26 * u, ball.land.y + 10 * u, u, '#ff5a5f'); }
+  }
+  drawPath(hit, u, '#ffd23f');
+  drawLanding(hit, u);
+  label(`${hit.landingKind === 'end' ? 'Last seen' : 'Landed'} ${short(hit.zLand)}`, hit.land.x + 10 * u, hit.land.y + 10 * u, u, '#ff5a5f');
+  dot(contact, 8 * u, '#ffd23f', '#14213d', u);
+  const below = hit.fit.fy.at(hit.fit.tB) < contact.y - 30 * u; // keep clear of the ball's path and the pitch mark
+  label(`Hit ${fmtSpeed(hit.releaseSpeed, hit)}`, contact.x + (ball && ball.start.x < contact.x ? 6 : -104) * u, contact.y + (below ? 16 : -34) * u, u, '#ffd23f');
+}
+
+function drawResult(u) {
+  const res = R.result;
+  if (!res) return;
+  if (R.play) drawPlay(u);
+  else {
+    drawPath(res, u, '#ffd23f');
+    drawLanding(res, u);
+    dot(res.start, 7 * u, '#3ddc84', '#000', u);
+    const rolled = dist(res.end, res.land) > 10 * u;
+    if (rolled) { octx.fillStyle = '#5ab0ff'; octx.fillRect(res.end.x - 6 * u, res.end.y - 6 * u, 12 * u, 12 * u); }
+    label(`Released ${fmtSpeed(res.releaseSpeed, res)}, ${short(res.zStart)}`, res.start.x + 10 * u, res.start.y - 28 * u, u, '#3ddc84');
+    label(`${res.landingKind === 'end' ? 'Last seen in flight' : 'Landed'} ${short(res.zLand)}`, res.land.x + 10 * u, res.land.y + 10 * u, u, '#ff5a5f');
+    if (rolled) label(`Stopped ${short(res.zEnd)}`, res.end.x - 50 * u, res.end.y + 10 * u, u, '#5ab0ff');
+  }
 
   if (R.source === 'file') {
     const tr = R.tracks[R.trackIdx];
@@ -804,6 +910,36 @@ function loop() {
 }
 
 // ---------- results UI ----------
+// Readings for one half of a delivery and hit.
+function playTiles(res, zoneText) {
+  const tilt = a => `${Math.abs(a).toFixed(1)}° ${a >= 0 ? 'up' : 'down'}`, bounced = res.landingKind === 'bounce', { ball } = R.play;
+  const points = ['Tracked points', `${res.points.length} (${res.manual ? 'manual' : 'auto'})`];
+  if (res.part === 'ball') return [
+    ['Release speed', fmtSpeed(res.releaseSpeed, res)],
+    ['Speed reaching the bat', fmtSpeed(res.batSpeed, res)],
+    ['Hand to bat', `${res.toBat.toFixed(2)} s`],
+    ['Release angle', tilt(res.launchAngle)],
+    ['Pitched', res.pitched != null ? `${fmtDist(res.pitched, res)} in front of the bat` : 'didn’t bounce'],
+    ...(bounced ? [['Pitched in zone', zoneText(res.zLand), 'stop']] : []),
+    ['Released from zone', zoneText(res.zStart), 'go'],
+    points,
+  ];
+  return [
+    ['Speed off the bat', fmtSpeed(res.releaseSpeed, res)],
+    ...(ball ? [['Compared with the ball coming in', `${(res.releaseSpeed / (ball.batSpeed || 1)).toFixed(2)}×`]] : []),
+    ['Angle off the bat', tilt(res.launchAngle)],
+    ...(res.back != null ? [['Direction', res.back ? 'back towards the bowler' : 'on behind the batter']] : []),
+    ['Height where it was hit', res.contactHeight != null ? fmtDist(res.contactHeight, res) : 'not known'],
+    ['Highest seen above the bat', fmtDist(res.apexHeight, res)],
+    [bounced ? 'Distance to first bounce' : 'Distance when last seen', fmtDist(res.horizDist, res)],
+    ...(res.carry != null ? [['Would carry about', fmtDist(res.carry, res), 'info']] : []),
+    [bounced ? 'Time to first bounce' : 'Time in view', `${res.flightTime.toFixed(2)} s`],
+    ['Hit from zone', zoneText(res.zStart), 'go'],
+    [bounced ? 'First bounce in zone' : 'Last seen in zone', zoneText(res.zLand), 'stop'],
+    points,
+  ];
+}
+
 function renderResult() {
   const res = R.result;
   $('result').hidden = !res;
@@ -812,10 +948,14 @@ function renderResult() {
   const n = R.tracks.length;
   $('trackNav').hidden = n <= 1;
   $('trackLabel').textContent = `Object ${R.trackIdx + 1} of ${n}`;
-  $('rRelease').textContent = fmtSpeed(res.releaseSpeed, res);
+  const play = R.play, b = play && play.ball, fast = r => `<span>${fmtSpeed(r.releaseSpeed, r)}</span>`;
+  $('verdict').innerHTML = !play ? `Released at ${fast(res)}` : b ? `Bowled at ${fast(b)}, hit at ${fast(play.hit)}` : `Hit at ${fast(play.hit)}`;
+  $('partSeg').hidden = !b;
+  $('partSeg').querySelectorAll('button').forEach(x => { const on = x.dataset.part === res.part; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+  $('btnToSim').textContent = `Simulate this ${res.part === 'hit' ? 'hit' : res.part === 'ball' ? 'delivery' : 'throw'}`;
   $('rScaleNote').textContent = res.units === 'm' ? `Scale from ${res.ppmSource}.` : 'There’s no scale yet, so this is in pixels. Draw a line under Scale to get a real speed.';
   const zoneText = z => z.label + (z.m ? ` (${fmtDist(z.m.x, { units: 'm' })} across, ${fmtDist(z.m.y, { units: 'm' })} from far edge)` : '');
-  const tiles = [
+  const tiles = res.part ? playTiles(res, zoneText) : [
     ['Peak speed', fmtSpeed(res.peakSpeed, res)],
     ['Average speed', fmtSpeed(res.avgSpeed, res)],
     ['Speed at landing', fmtSpeed(res.landSpeed, res)],
@@ -837,6 +977,8 @@ function renderResult() {
   if (R.autoMask && R.autoMask.frac > 0.001 && !res.manual) w.push(`Ignored ${(R.autoMask.frac * 100).toFixed(1)}% of the frame that kept moving all clip long (watermarks, tickers, crowd, flags).${S.isoView ? ' It’s tinted red on the video.' : ' Turn on “Show what the tracker sees” to view it.'}`);
   if (res.points.length < 8) w.push('Only a few positions were tracked, so numbers may be off. Trim to the throw or track it by hand.');
   w.push('Speeds are measured across the camera’s view. Film side-on to the throw, with the scale line at the same distance as the ball’s path.');
+  if (res.part === 'hit') w.push('A ball hit towards or away from the camera reads slower than it really was, because only movement across the picture can be seen.');
+  if (res.carry != null) w.push('The carry is worked out from the speed and angle off the bat, using the air set in Simulate and no spin.' + (res.contactHeight == null ? ' It assumes the ball was hit 0.8 m off the ground.' : ''));
   if (R.fh) w.push('Zones use the field you marked. The start point is in the air, so its field position is projected and approximate.');
   $('warnings').innerHTML = w.map(t => `<li>${t}</li>`).join('');
   drawChart(res);
@@ -862,12 +1004,14 @@ function setupCanvas(cv) {
 
 function drawChart(res) {
   const { g, w, h } = setupCanvas($('chart'));
-  const S2 = res.series;
+  const play = R.play && R.play.ball ? R.play : null; // draw both halves on one time line
+  const S2 = play ? [...play.ball.series, ...play.hit.series] : res.series;
+  const first = play ? play.ball : res;
   if (S2.length < 2) return;
   const conv = res.units !== 'm' ? 1 : S.units === 'mph' ? 2.23694 : S.units === 'ms' ? 1 : 3.6;
   const unit = res.units !== 'm' ? 'px/s' : S.units === 'mph' ? 'mph' : S.units === 'ms' ? 'm/s' : 'km/h';
   const t0 = S2[0].t, t1 = S2[S2.length - 1].t;
-  const vmax = Math.max(...S2.map(p => p.v * conv), res.releaseSpeed * conv) * 1.15 || 1;
+  const vmax = Math.max(...S2.map(p => p.v * conv), first.releaseSpeed * conv) * 1.15 || 1;
   const L = 40, Rr = 10, T = 28, B = 24;
   const X = t => L + (t - t0) / (t1 - t0 || 1) * (w - L - Rr);
   const Y = v => h - B - v / vmax * (h - T - B);
@@ -890,11 +1034,24 @@ function drawChart(res) {
     pts.forEach((p, i) => i ? g.lineTo(X(p.t), Y(p.v * conv)) : g.moveTo(X(p.t), Y(p.v * conv)));
     g.stroke();
   };
+  const start = (t, v, color) => { g.fillStyle = color; g.beginPath(); g.arc(X(t), Y(v * conv), 4, 0, Math.PI * 2); g.fill(); };
+  if (play) {
+    const tc = play.hit.start.t;
+    g.strokeStyle = P.ink; g.setLineDash([3, 3]);
+    g.beginPath(); g.moveTo(X(tc), T); g.lineTo(X(tc), h - B); g.stroke(); g.setLineDash([]);
+    g.fillStyle = P.ink;
+    const tw = g.measureText('hit').width;
+    g.fillText('hit', Math.min(w - Rr - tw, X(tc) - tw / 2), T - 6);
+    line(play.ball.series, P.info, 3);
+    line(play.hit.series, P.ball, 3);
+    start(t0, first.releaseSpeed, P.info);
+    start(tc, play.hit.releaseSpeed, P.ball);
+    return;
+  }
   const flightN = S2.filter(p => p.inFlight).length;
   line(S2.slice(flightN - 1), P.muted, 2);
   line(S2.slice(0, flightN), P.ball, 3);
-  g.fillStyle = P.go;
-  g.beginPath(); g.arc(X(t0), Y(res.releaseSpeed * conv), 4, 0, Math.PI * 2); g.fill();
+  start(t0, res.releaseSpeed, P.go);
   if (flightN < S2.length) {
     g.strokeStyle = P.stop; g.setLineDash([3, 3]);
     g.beginPath(); g.moveTo(X(S2[flightN - 1].t), T); g.lineTo(X(S2[flightN - 1].t), h - B); g.stroke(); g.setLineDash([]);
@@ -942,25 +1099,31 @@ function download(name, text, type) {
 
 function exportCsv() {
   const res = R.result; if (!res) return;
-  const k = res.units === 'm' ? 1 : 1;
   const rows = [['t_s', 'x_px', 'y_px', `speed_${res.units === 'm' ? 'm_s' : 'px_s'}`, 'phase', 'zone', 'field_x_m', 'field_y_m']];
-  res.points.forEach((p, i) => {
-    const z = zoneOf(p), sp = res.series[i];
-    rows.push([(p.t - res.points[0].t).toFixed(4), p.x.toFixed(1), p.y.toFixed(1), (sp.v * k).toFixed(3), sp.inFlight ? 'flight' : 'after-landing', z.label.split(' ')[0], z.m ? z.m.x.toFixed(2) : '', z.m ? z.m.y.toFixed(2) : '']);
+  const parts = R.play ? [R.play.ball, R.play.hit].filter(Boolean) : [res], t0 = parts[0].points[0].t;
+  for (const part of parts) part.points.forEach((p, i) => {
+    const z = zoneOf(p), sp = part.series[i];
+    const phase = part.part ? (part.part === 'hit' ? 'hit' : 'delivery') + (sp.inFlight ? '' : '-after-bounce') : sp.inFlight ? 'flight' : 'after-landing';
+    rows.push([(p.t - t0).toFixed(4), p.x.toFixed(1), p.y.toFixed(1), sp.v.toFixed(3), phase, short(z), z.m ? z.m.x.toFixed(2) : '', z.m ? z.m.y.toFixed(2) : '']);
   });
   download('throw.csv', rows.map(r => r.join(',')).join('\n'), 'text/csv');
 }
 
 function exportJson() {
   const res = R.result; if (!res) return;
-  const out = {
-    units: res.units === 'm' ? 'm, m/s' : 'px, px/s', scaleSource: res.ppmSource,
-    releaseSpeed: res.releaseSpeed, peakSpeed: res.peakSpeed, avgSpeed: res.avgSpeed, landingSpeed: res.landSpeed,
-    flightTime_s: res.flightTime, launchAngle_deg: res.launchAngle, apexHeight: res.apexHeight, horizontalDistance: res.horizDist,
-    startZone: res.zStart.label, landingZone: res.zLand.label, landingKind: res.landingKind, endZone: res.zEnd.label,
-    landingField_m: res.zLand.m || null,
-    points: res.points.map(p => ({ t: p.t, x: p.x, y: p.y })),
-  };
+  const pack = r => ({
+    releaseSpeed: r.releaseSpeed, peakSpeed: r.peakSpeed, avgSpeed: r.avgSpeed, landingSpeed: r.landSpeed,
+    flightTime_s: r.flightTime, launchAngle_deg: r.launchAngle, apexHeight: r.apexHeight, horizontalDistance: r.horizDist,
+    startZone: r.zStart.label, landingZone: r.zLand.label, landingKind: r.landingKind, endZone: r.zEnd.label,
+    landingField_m: r.zLand.m || null,
+    ...(r.part === 'ball' ? { speedAtBat: r.batSpeed, timeToBat_s: r.toBat, pitchedInFrontOfBat: r.pitched } : {}),
+    ...(r.part === 'hit' ? { contactHeight: r.contactHeight, estimatedCarry: r.carry } : {}),
+    points: r.points.map(p => ({ t: p.t, x: p.x, y: p.y })),
+  });
+  const head = { units: res.units === 'm' ? 'm, m/s' : 'px, px/s', scaleSource: res.ppmSource };
+  const out = R.play
+    ? { ...head, contact: { t: R.play.hit.start.t, x: R.play.contact.x, y: R.play.contact.y }, delivery: R.play.ball && pack(R.play.ball), hit: pack(R.play.hit) }
+    : { ...head, ...pack(res) };
   download('throw.json', JSON.stringify(out, null, 2), 'application/json');
 }
 
@@ -988,6 +1151,7 @@ function updateTrackLabels() {
   $('seedState').textContent = R.seed ? `Set at ${R.seed.mt.toFixed(2)}s` : '';
   $('trimState').textContent = (R.trimA != null || R.trimB != null) ? `${(R.trimA ?? 0).toFixed(2)}s to ${R.trimB != null ? R.trimB.toFixed(2) + 's' : 'the end'}` : '';
   $('manualState').textContent = R.manual.length ? `${R.manual.length} taps` : '';
+  $('hitState').textContent = R.hitMark != null ? `Set at ${R.hitMark.toFixed(2)}s` : '';
   const n = (S.ignore || []).length;
   $('ignoreState').textContent = n ? `${n} area${n > 1 ? 's' : ''} ignored` : '';
 }
@@ -997,6 +1161,9 @@ function syncInputs() {
   syncRack($('presetRack'), S.preset);
   $('diamInput').value = S.diam || '';
   $('ballisticChk').checked = !!S.ballistic;
+  $('batChk').checked = !!S.batting;
+  document.querySelectorAll('.cricket').forEach(el => { el.hidden = S.preset !== 'cricket'; });
+  $('hitFix').hidden = !batting();
   $('slowInput').value = S.slow;
   $('fpsInput').value = S.fps;
   $('threshInput').value = S.thresh; $('threshVal').textContent = S.thresh;
@@ -1101,16 +1268,18 @@ stage.addEventListener('pointerup', endDrag);
 stage.addEventListener('pointercancel', endDrag);
 
 // ---------- wiring ----------
+// Live throws have no stored tracks to work from, so they're only measured again.
+const rebuild = () => (R.raw ? buildTracks() : computeResult());
 $('presetSel').innerHTML = PRESETS.map(([id, name]) => `<option value="${id}">${name}</option>`).join('');
 buildRack($('presetRack'), $('presetSel'));
 $('presetSel').addEventListener('change', e => {
   const p = PRESETS.find(x => x[0] === e.target.value);
   S.preset = p[0]; S.diam = p[2]; S.ballistic = p[3];
-  save(); syncInputs(); computeResult();
+  save(); syncInputs(); rebuild();
 });
 bind('diamInput', 'diam', v => +v || 0);
 bind('ballisticChk', 'ballistic', v => !!v);
-bind('slowInput', 'slow', v => Math.max(1, +v || 1), () => { R.tracks.forEach(t => { if (R.source === 'file') t.slow = S.slow; }); computeResult(); });
+bind('slowInput', 'slow', v => Math.max(1, +v || 1), () => { R.tracks.forEach(t => { if (R.source === 'file') t.slow = S.slow; }); rebuild(); });
 bind('fpsInput', 'fps', v => Math.max(1, +v || 30), null);
 bind('threshInput', 'thresh', v => +v, null);
 bind('maxSizeInput', 'maxSize', v => +v, null);
@@ -1138,7 +1307,8 @@ $('btnToSim').addEventListener('click', () => { switchTab('sim'); simFromVideo()
 $('btnCamera').addEventListener('click', startCamera);
 $('fileInput').addEventListener('change', e => { const f = e.target.files[0]; if (f) { loadSrc(URL.createObjectURL(f)); switchTab('track'); } e.target.value = ''; });
 $('btnLink').addEventListener('click', () => { $('linkForm').hidden = !$('linkForm').hidden; if (!$('linkForm').hidden) $('linkInput').focus(); });
-$('btnDemo').addEventListener('click', makeDemo);
+$('btnDemo').addEventListener('click', () => makeDemo('throw'));
+$('btnDemoHit').addEventListener('click', () => makeDemo('batting'));
 $('linkForm').addEventListener('submit', async e => {
   e.preventDefault();
   const url = $('linkInput').value.trim();
@@ -1178,6 +1348,19 @@ const bindChk = (id, key, after) => {
 bindChk('isoChk', 'isoView', () => { if (!S.isoView) R.isoImage = null; });
 bindChk('stabChk', 'stabilize');
 bindChk('autoChk', 'autoTrack');
+bindChk('batChk', 'batting', () => { syncInputs(); rebuild(); });
+$('partSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { R.part = b.dataset.part; computeResult(); } });
+$('btnHitMark').addEventListener('click', () => {
+  if (R.source !== 'file') { flash('Open a clip first.'); return; }
+  video.pause();
+  R.hitMark = video.currentTime;
+  updateTrackLabels();
+  if (!R.raw) return;
+  R.part = 'hit';
+  buildTracks();
+  if (R.play) switchTab('results'); else flash('No ball was tracked leaving the bat just after that. Check the moment, or track it by hand.', 8000);
+});
+$('btnClearHit').addEventListener('click', () => { R.hitMark = null; updateTrackLabels(); rebuild(); });
 $('btnIgnore').addEventListener('click', () => setMode('ignore'));
 $('btnClearIgnore').addEventListener('click', () => { S.ignore = []; save(); updateTrackLabels(); setDirty(); });
 let scrubbing = false;
@@ -1209,9 +1392,8 @@ $('btnUndo').addEventListener('click', async () => {
 $('btnManualDone').addEventListener('click', () => {
   if (R.manual.length < 3) { flash('Tap the ball on at least 3 frames (6+ is better).'); return; }
   setManual(false);
-  R.tracks = [{ pts: [...R.manual].sort((a, b) => a.mt - b.mt), slow: S.slow, manual: true, score: 1 }];
-  R.trackIdx = 0;
-  computeResult();
+  R.raw = { manual: [...R.manual].sort((a, b) => a.mt - b.mt) };
+  buildTracks();
   switchTab('results');
 });
 $('btnTrackPrev').addEventListener('click', () => { if (R.tracks.length) { R.trackIdx = (R.trackIdx - 1 + R.tracks.length) % R.tracks.length; computeResult(); } });

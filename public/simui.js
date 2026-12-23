@@ -694,20 +694,20 @@ function answerT() {
   }
   const tr = api.getTracked();
   const tracked = lim.kind === 'video' && tr && tr.start && tr.start.mt != null;
-  const slow = (tr && tr.slow) || 1;
+  const slow = (tr && tr.slow) || 1, hit = tracked && tr.part === 'hit', moment = hit ? 'it was hit' : 'release';
   // Video time → time since release: the tracked release frame, otherwise assume release at 0 s.
   const releaseAt = tracked ? tr.start.mt : 0;
   const tSim = (t - releaseAt) / (lim.kind === 'video' ? slow : 1);
   const lines = [];
   if (tSim < 0) {
-    lines.push(`At t = ${t.toFixed(2)} s the object hasn’t been released yet. It leaves the hand at <b>${releaseAt.toFixed(2)} s</b> in the video.`);
+    lines.push(`At t = ${t.toFixed(2)} s the ${hit ? 'ball hasn’t been hit' : 'object hasn’t been released'} yet. It leaves the ${hit ? 'bat' : 'hand'} at <b>${releaseAt.toFixed(2)} s</b> in the video.`);
     V.tSim = null;
   } else {
     const st = stateAt(state.sim, tSim);
     V.tSim = tSim;
-    const since = lim.kind === 'video' ? ` (${tSim.toFixed(3)} s after release${tracked ? '' : ', assuming release at 0 s'})` : '';
+    const since = lim.kind === 'video' ? ` (${tSim.toFixed(3)} s after ${moment}${tracked ? '' : ', assuming release at 0 s'})` : '';
     if (st.phase === 'landed') {
-      lines.push(`At t = ${t.toFixed(2)} s${since} it has already landed. It touched down at <b>${state.sim.flightTime.toFixed(3)} s</b> after release, <b>${fmtD(state.sim.range)}</b> away. Height now: <b>0</b> (on the ground).`);
+      lines.push(`At t = ${t.toFixed(2)} s${since} it has already landed. It touched down at <b>${state.sim.flightTime.toFixed(3)} s</b> after ${moment}, <b>${fmtD(state.sim.range)}</b> away. Height now: <b>0</b> (on the ground).`);
     } else {
       lines.push(`At t = ${t.toFixed(2)} s${since}: <b>${fmtD(st.y)}</b> above the ground, ${fmtD(st.x)} out${Math.abs(st.z) > 0.005 ? `, ${fmtD(Math.abs(st.z))} to the ${st.z > 0 ? 'right' : 'left'}` : ''}, moving at <b>${fmtS(st.v)}</b>, ${st.phase}. It has travelled ${fmtD(st.path)} through the air.`);
     }
@@ -717,7 +717,7 @@ function answerT() {
     const tr2 = t / slow;
     if (tr2 >= tr.fit.tA && tr2 <= tr.fit.tB) {
       const hm = L.h0 + (tr.start.y - tr.fit.fy.at(tr2)) / tr.ppm;
-      lines.push(`From your video: about <b>${fmtD(hm)}</b> above the ground (measured height above the release point + your ${L.h0} m release height).`);
+      lines.push(`From your video: about <b>${fmtD(hm)}</b> above the ground (measured from the point where it ${hit ? 'was hit' : 'was released'}, ${L.h0} m up).`);
     } else lines.push('From your video: the object isn’t in the tracked flight at that moment.');
   }
   out.innerHTML = lines.map(l => `<div>${l}</div>`).join('');
@@ -725,7 +725,7 @@ function answerT() {
 }
 
 // ---------- throw speed: your own, generated, or from the tracked video ----------
-const CUSTOM_KEYS = ['v0', 'angle', 'obj', 'm', 'd', 'cd', 'cl'];
+const CUSTOM_KEYS = ['v0', 'angle', 'h0', 'obj', 'm', 'd', 'cd', 'cl'];
 const speedNote = t => { $('spdNote').textContent = t; };
 
 function restoreCustom() {
@@ -748,6 +748,12 @@ function setSpeed(mps, note = '') {
   schedule();
 }
 
+// How far a cricket ball would carry before touching the ground, in the air that's set here.
+export function carryFrom(v0, angle, h0) {
+  const env = currentEnv();
+  return simulate({ v0, angle, h0, spin: { rpm: 0 } }, { ...OBJECTS.cricket, wet: isWet(env) ? WET.cricket : 0 }, env, { dt: 0.002, sampleEvery: 0.05 }).range;
+}
+
 export function simFromVideo() {
   const res = api.getTracked();
   if (!res) { speedNote('No tracked throw yet. Track a clip under Measure first.'); return; }
@@ -758,7 +764,10 @@ export function simFromVideo() {
   L.v0 = res.releaseSpeed;
   L.angle = Math.round(res.launchAngle * 10) / 10;
   setObject(api.getPreset());
-  speedNote(`Measured in your video: ${fmtS(L.v0)} at ${L.angle}°. Set the release height yourself; video can’t show it.`);
+  if (res.contactHeight != null) L.h0 = Math.round(res.contactHeight * 100) / 100;
+  const what = res.part === 'hit' ? 'Off the bat in your video' : res.part === 'ball' ? 'Bowled in your video' : 'Measured in your video';
+  speedNote(`${what}: ${fmtS(L.v0)} at ${L.angle}°${res.contactHeight != null ? `, hit ${fmtD(L.h0, 'm')} off the ground.` : '. Set the release height yourself; video can’t show it.'}`);
+
   schedule();
 }
 

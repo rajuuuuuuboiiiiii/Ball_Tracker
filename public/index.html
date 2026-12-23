@@ -31,6 +31,7 @@
         <button id="btnCamera">Use the camera</button>
         <button id="btnLink">Paste a link</button>
         <button id="btnDemo" class="textbtn">Try the demo clip</button>
+        <button id="btnDemoHit" class="textbtn cricket">Try the batting demo</button>
       </section>
       <form id="linkForm" class="linkrow" hidden>
         <input id="linkInput" type="url" aria-label="Video link" placeholder="https://" required>
@@ -85,6 +86,7 @@
 
       <div class="toggles">
         <label class="check"><input id="autoChk" type="checkbox"> Track new clips automatically</label>
+        <label class="check cricket"><input id="batChk" type="checkbox"> Look for hits off the bat</label>
         <label class="check"><input id="stabChk" type="checkbox"> Cancel camera shake</label>
         <label class="check"><input id="isoChk" type="checkbox"> Show what the tracker sees</label>
       </div>
@@ -162,6 +164,7 @@
 
           <h2>If it follows the wrong thing</h2>
           <div class="fix"><p>Pause where you can see the ball, then point it out. <span id="seedState" class="state"></span></p><button id="btnSeed">Tap the ball</button></div>
+          <div class="fix" id="hitFix" hidden><p>If it missed a hit, pause as bat meets ball. <span id="hitState" class="state num"></span></p><div class="pair"><button id="btnHitMark">Hit is here</button><button id="btnClearHit">Clear</button></div></div>
           <div class="fix"><p>Cut the clip down to the throw. <span id="trimState" class="state num"></span></p><div class="pair"><button id="btnTrimA">Start here</button><button id="btnTrimB">End here</button></div></div>
           <div class="fix"><p>Hide something else that moves. <span id="ignoreState" class="state"></span></p><div class="pair"><button id="btnIgnore">Mark an area</button><button id="btnClearIgnore">Clear</button></div></div>
           <details id="manualBox">
@@ -184,8 +187,9 @@
         <p id="noResult">No throw measured yet. Open a clip, then press Track the ball.</p>
         <div id="result" hidden>
           <div class="trackNav" id="trackNav"><button id="btnTrackPrev" class="icon" aria-label="Previous object"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5v14L7 12z"/></svg></button><span id="trackLabel"></span><button id="btnTrackNext" class="icon" aria-label="Next object"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l9-7z"/></svg></button></div>
-          <p class="verdict">Released at <span id="rRelease">--</span></p>
+          <p class="verdict" id="verdict"></p>
           <p id="rScaleNote" class="hint"></p>
+          <div class="seg partseg" id="partSeg" role="group" aria-label="Which part to show" hidden><button data-part="ball">Delivery</button><button data-part="hit">Off the bat</button></div>
           <div class="stats" id="stats"></div>
           <h2>Speed during the flight</h2>
           <canvas id="chart" height="170" role="img" aria-label="Speed of the ball over the flight"></canvas>

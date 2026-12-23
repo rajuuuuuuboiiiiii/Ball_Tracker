@@ -154,6 +154,7 @@ summary { padding: 9px 0; font-weight: 600; cursor: pointer; }
 .pair { display: flex; gap: 6px; }
 .verdict { max-width: 34em; margin: 0 0 8px; font: 600 clamp(21px, 2.6vw, 31px)/1.3 var(--slab); }
 .verdict span { white-space: nowrap; }
+.partseg { margin: 12px 0 0 -10px; }
 .trackNav { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
 
 /* Readings, striped like mown grass so the eye stays on one line. */
@@ -268,7 +269,7 @@ canvas#chart, canvas#minimap { display: block; width: 100%; }
   .sources { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   .src { grid-column: 1 / -1; }
   .sources > * { justify-content: center; padding-inline: 4px; font-size: 15px; }
-  .sources .textbtn { grid-column: 1 / -1; justify-self: start; min-height: 32px; padding: 2px 0; }
+  .sources .textbtn { justify-self: start; min-height: 32px; padding: 2px 0; }
   .howto { left: 12px; top: 9px; right: 12px; }
   .howto p:not(.lead) { display: none; }
   #empty .lead { font-size: 17px; }
