@@ -1,6 +1,8 @@
 import { Tracker, splitAtJumps } from './tracker.js';
 import { analyzeTrack, scoreTrack, trimLeadIn, homography, applyH, localVelocities } from './analysis.js';
 import { initSim, refreshSim, simFromVideo } from './simui.js';
+import { buildRack, syncRack } from './balls.js';
+import { niceStep } from './scene.js';
 import { pal, font, onThemeChange } from './theme.js';
 
 const $ = id => document.getElementById(id);
@@ -16,7 +18,7 @@ const PRESETS = [
   ['volleyball', 'Volleyball', 21, true], ['golf', 'Golf ball', 4.3, true], ['vortex', 'Vortex / howler', 0, true],
   ['frisbee', 'Frisbee / disc', 0, false], ['other', 'Other object', 0, true],
 ];
-const LEN_CHIPS = [['Cricket pitch', 20.12], ['Mound → plate', 18.44], ['Base path', 27.43], ['Penalty spot', 11], ['10 yards', 9.144], ['Hoop height', 3.05], ['Baseline → net', 11.89]];
+const LEN_CHIPS = [['Cricket pitch', 20.12], ['Mound to plate', 18.44], ['Base path', 27.43], ['Penalty spot', 11], ['10 yards', 9.144], ['Hoop height', 3.05], ['Baseline to net', 11.89]];
 const LEN_TO_M = { m: 1, ft: 0.3048, yd: 0.9144 };
 const UNIT = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }];
 const CORNER_NAMES = ['far-left', 'far-right', 'near-right', 'near-left'];
@@ -85,8 +87,8 @@ function updateFieldCache() {
 function zoneName(c, r, cols, rows, onField) {
   const code = String.fromCharCode(65 + c) + (r + 1);
   if (cols !== 3 || rows !== 3) return code;
-  const rowN = onField ? ['Far', 'Mid', 'Near'] : ['Top', 'Middle', 'Bottom'];
-  return `${code} · ${rowN[r]}-${['left', 'centre', 'right'][c]}`;
+  const rowN = onField ? ['far', 'mid', 'near'] : ['top', 'middle', 'bottom'];
+  return `${code} ${rowN[r]} ${['left', 'centre', 'right'][c]}`;
 }
 
 function zoneOf(p) {
@@ -109,13 +111,13 @@ function getPPM(pts) {
     return { ppm: dist(a, b) / lenMeters(), source: 'your scale line' };
   }
   const sizes = pts.map(p => p.size || 0).filter(s => s > 0);
-  if (+S.diam > 0 && sizes.length >= 3 && median(sizes) > 2) return { ppm: median(sizes) / (S.diam / 100), source: 'the ball’s size (rough — draw a scale line for accuracy)' };
+  if (+S.diam > 0 && sizes.length >= 3 && median(sizes) > 2) return { ppm: median(sizes) / (S.diam / 100), source: 'the ball’s size (rough; draw a scale line for accuracy)' };
   return { ppm: null, source: 'none' };
 }
 
 function updateCalibLabels() {
-  $('scaleState').textContent = S.scale ? `· set (${Math.round(dist(...S.scale.map(toPx)))} px = ${S.scaleLen} ${S.lenUnit})` : '· not set';
-  $('fieldState').textContent = S.field ? (R.fh ? '· set' : '· corners don’t form a rectangle — redo') : '· not set';
+  $('scaleState').textContent = S.scale ? `set (${Math.round(dist(...S.scale.map(toPx)))} px = ${S.scaleLen} ${S.lenUnit})` : 'not set';
+  $('fieldState').textContent = S.field ? (R.fh ? 'set' : 'corners don’t form a rectangle, try again') : 'not set';
 }
 
 // ---------- loading sources ----------
@@ -255,7 +257,7 @@ async function analyze() {
   R.autoMask = null;
   $('progress').hidden = false;
   $('btnAnalyze').disabled = true;
-  banner('Auto-tracking… keep this screen open');
+  banner('Tracking the ball. Keep this screen open.');
 
   // Pass 1: find moving things in every frame (tracking happens after overlays are known).
   const handle = mt => {
@@ -353,7 +355,7 @@ async function analyze() {
   R.tracks = tracks; R.trackIdx = 0;
   computeResult();
   if (!tracks.length) {
-    flash('No moving object found. Try: trim to the throw, lower Motion sensitivity, tap the ball first, or use Manual tracking.', 9000);
+    flash('No moving object found. Try: trim to the throw, lower Motion sensitivity, tap the ball first, or track it by hand.', 9000);
   } else switchTab('results');
 }
 
@@ -496,7 +498,7 @@ function startLive() {
     computeResult();
     const res = R.result;
     if (!res) return;
-    R.history.unshift({ when: new Date(), speed: fmtSpeed(res.releaseSpeed, res), zones: `${res.zStart.label.split(' ')[0]} → ${res.zLand.label.split(' ')[0]}` });
+    R.history.unshift({ when: new Date(), speed: fmtSpeed(res.releaseSpeed, res), zones: `${res.zStart.label.split(' ')[0]} to ${res.zLand.label.split(' ')[0]}` });
     renderHistory();
     $('hudSpeed').textContent = fmtSpeed(res.releaseSpeed, res);
     $('hudSub').textContent = 'last throw';
@@ -618,7 +620,7 @@ async function makeDemo() {
   S.scaleLen = 20; S.lenUnit = 'm'; S.slow = 1; S.ballistic = true;
   S.field = null;
   syncInputs(); save(); updateFieldCache();
-  flash('Demo: ball released at 108 km/h (30 m/s), 8° up, from 2 m. Scale line is set on the cones.' + (S.autoTrack ? ' Auto-tracking…' : ' Press Track the ball.'), 9000);
+  flash('Demo: ball released at 108 km/h (30 m/s), 8° up, from 2 m. Scale line is set on the cones.' + (S.autoTrack ? ' Tracking it now…' : ' Press Track the ball.'), 9000);
   switchTab('track');
 }
 
@@ -644,7 +646,7 @@ function draw() {
   const s = W / R.vw, u = dpr / s; // u = one CSS pixel in video pixels
   octx.setTransform(s, 0, 0, s, 0, 0);
   octx.lineJoin = octx.lineCap = 'round';
-  octx.font = `600 ${12 * u}px "Instrument Sans", system-ui, sans-serif`;
+  octx.font = `600 ${12 * u}px "Libre Franklin", system-ui, sans-serif`;
   drawIsolation(u);
   if (R.tab === 'track' || S.isoView || R.mode === 'ignore') drawIgnoreZones(u);
   drawZones(u);
@@ -655,7 +657,7 @@ function draw() {
 }
 
 function label(text, x, y, u, color) {
-  octx.font = `600 ${12 * u}px "Instrument Sans", system-ui, sans-serif`;
+  octx.font = `600 ${12 * u}px "Libre Franklin", system-ui, sans-serif`;
   const w = octx.measureText(text).width + 10 * u, h = 18 * u;
   x = Math.max(2 * u, Math.min(R.vw - w - 2 * u, x));
   y = Math.max(2 * u, Math.min(R.vh - h - 2 * u, y));
@@ -693,7 +695,7 @@ function drawZones(u) {
     for (let j = 1; j < rows; j++) { const a = Q(0, j / rows), b = Q(1, j / rows); octx.moveTo(a.x, a.y); octx.lineTo(b.x, b.y); }
     octx.stroke();
     octx.fillStyle = '#ffffffcc';
-    octx.font = `600 ${11 * u}px "Instrument Sans", system-ui, sans-serif`;
+    octx.font = `600 ${11 * u}px "Libre Franklin", system-ui, sans-serif`;
     for (let c = 0; c < cols; c++) for (let r = 0; r < rows; r++) {
       const p = Q((c + 0.5) / cols, (r + 0.5) / rows);
       const t = String.fromCharCode(65 + c) + (r + 1);
@@ -761,9 +763,9 @@ function drawResult(u) {
   octx.fillStyle = '#ff5a5f55'; octx.fill(); octx.strokeStyle = '#ff5a5f'; octx.lineWidth = 2 * u; octx.stroke();
   dot(res.start, 7 * u, '#3ddc84', '#000', u);
   if (dist(res.end, res.land) > 10 * u) { octx.fillStyle = '#5ab0ff'; octx.fillRect(res.end.x - 6 * u, res.end.y - 6 * u, 12 * u, 12 * u); }
-  label(`START ${res.zStart.label.split(' ')[0]} · ${fmtSpeed(res.releaseSpeed, res)}`, res.start.x + 10 * u, res.start.y - 28 * u, u, '#3ddc84');
-  label(`${res.landingKind === 'end' ? 'END OF FLIGHT' : 'LAND'} ${res.zLand.label.split(' ')[0]}`, res.land.x + 10 * u, res.land.y + 10 * u, u, '#ff5a5f');
-  if (dist(res.end, res.land) > 10 * u) label(`END ${res.zEnd.label.split(' ')[0]}`, res.end.x - 50 * u, res.end.y + 10 * u, u, '#5ab0ff');
+  label(`Released ${fmtSpeed(res.releaseSpeed, res)}, ${res.zStart.label.split(' ')[0]}`, res.start.x + 10 * u, res.start.y - 28 * u, u, '#3ddc84');
+  label(`${res.landingKind === 'end' ? 'Last seen in flight' : 'Landed'} ${res.zLand.label.split(' ')[0]}`, res.land.x + 10 * u, res.land.y + 10 * u, u, '#ff5a5f');
+  if (dist(res.end, res.land) > 10 * u) label(`Stopped ${res.zEnd.label.split(' ')[0]}`, res.end.x - 50 * u, res.end.y + 10 * u, u, '#5ab0ff');
 
   if (R.source === 'file') {
     const tr = R.tracks[R.trackIdx];
@@ -811,7 +813,7 @@ function renderResult() {
   $('trackNav').hidden = n <= 1;
   $('trackLabel').textContent = `Object ${R.trackIdx + 1} of ${n}`;
   $('rRelease').textContent = fmtSpeed(res.releaseSpeed, res);
-  $('rScaleNote').textContent = res.units === 'm' ? `Scale from ${res.ppmSource}.` : 'No scale yet — showing pixels per second. Draw a line on the Scale tab to get real speeds.';
+  $('rScaleNote').textContent = res.units === 'm' ? `Scale from ${res.ppmSource}.` : 'There’s no scale yet, so this is in pixels. Draw a line under Scale to get a real speed.';
   const zoneText = z => z.label + (z.m ? ` (${fmtDist(z.m.x, { units: 'm' })} across, ${fmtDist(z.m.y, { units: 'm' })} from far edge)` : '');
   const tiles = [
     ['Peak speed', fmtSpeed(res.peakSpeed, res)],
@@ -833,7 +835,7 @@ function renderResult() {
   else if (res.ppmSource.startsWith('the ball')) w.push('Scale is estimated from the ball’s apparent size; motion blur makes this rough. Draw a scale line for accuracy.');
   if ((+S.fps || 30) < 50 && !res.manual) w.push(`Clip is ~${S.fps} fps. 60–240 fps (slow-mo) gives much better speeds for fast balls; set the slow-motion factor if needed.`);
   if (R.autoMask && R.autoMask.frac > 0.001 && !res.manual) w.push(`Ignored ${(R.autoMask.frac * 100).toFixed(1)}% of the frame that kept moving all clip long (watermarks, tickers, crowd, flags).${S.isoView ? ' It’s tinted red on the video.' : ' Turn on “Show what the tracker sees” to view it.'}`);
-  if (res.points.length < 8) w.push('Only a few positions were tracked, so numbers may be off. Trim to the throw or use Manual tracking.');
+  if (res.points.length < 8) w.push('Only a few positions were tracked, so numbers may be off. Trim to the throw or track it by hand.');
   w.push('Speeds are measured across the camera’s view. Film side-on to the throw, with the scale line at the same distance as the ball’s path.');
   if (R.fh) w.push('Zones use the field you marked. The start point is in the air, so its field position is projected and approximate.');
   $('warnings').innerHTML = w.map(t => `<li>${t}</li>`).join('');
@@ -844,7 +846,7 @@ function renderResult() {
 function renderHistory() {
   $('historyBox').hidden = !R.history.length;
   $('history').innerHTML = R.history.slice(0, 30).map((h, i) =>
-    `<li><span>#${R.history.length - i} · ${h.when.toLocaleTimeString()}</span><span>${h.zones}</span><b>${h.speed}</b></li>`).join('');
+    `<li><span>${R.history.length - i}. ${h.when.toLocaleTimeString()}</span><span>${h.zones}</span><b>${h.speed}</b></li>`).join('');
   $('noResult').hidden = true;
 }
 
@@ -871,11 +873,12 @@ function drawChart(res) {
   const Y = v => h - B - v / vmax * (h - T - B);
   g.font = font(12);
   const P = pal();
-  g.strokeStyle = P.line; g.fillStyle = P.muted; g.lineWidth = 1;
-  for (let i = 0; i <= 3; i++) {
-    const v = vmax * i / 3, y = Y(v);
+  g.strokeStyle = P.wash; g.fillStyle = P.muted; g.lineWidth = 2;
+  const step = niceStep(vmax, 4);
+  for (let v = 0; v <= vmax; v += step) {
+    const y = Y(v);
     g.beginPath(); g.moveTo(L, y); g.lineTo(w - Rr, y); g.stroke();
-    g.fillText(Math.round(v), 0, y + 4);
+    g.fillText(+v.toFixed(2), 0, y + 4);
   }
   g.fillText(unit, 0, 12);
   g.fillText('0 s', L, h - 6);
@@ -982,8 +985,8 @@ function switchTab(name) {
 }
 
 function updateTrackLabels() {
-  $('seedState').textContent = R.seed ? `✓ at ${R.seed.mt.toFixed(2)}s` : '';
-  $('trimState').textContent = (R.trimA != null || R.trimB != null) ? `${(R.trimA ?? 0).toFixed(2)}s → ${R.trimB != null ? R.trimB.toFixed(2) + 's' : 'end'}` : '';
+  $('seedState').textContent = R.seed ? `Set at ${R.seed.mt.toFixed(2)}s` : '';
+  $('trimState').textContent = (R.trimA != null || R.trimB != null) ? `${(R.trimA ?? 0).toFixed(2)}s to ${R.trimB != null ? R.trimB.toFixed(2) + 's' : 'the end'}` : '';
   $('manualState').textContent = R.manual.length ? `${R.manual.length} taps` : '';
   const n = (S.ignore || []).length;
   $('ignoreState').textContent = n ? `${n} area${n > 1 ? 's' : ''} ignored` : '';
@@ -991,6 +994,7 @@ function updateTrackLabels() {
 
 function syncInputs() {
   $('presetSel').value = S.preset;
+  syncRack($('presetRack'), S.preset);
   $('diamInput').value = S.diam || '';
   $('ballisticChk').checked = !!S.ballistic;
   $('slowInput').value = S.slow;
@@ -1098,6 +1102,7 @@ stage.addEventListener('pointercancel', endDrag);
 
 // ---------- wiring ----------
 $('presetSel').innerHTML = PRESETS.map(([id, name]) => `<option value="${id}">${name}</option>`).join('');
+buildRack($('presetRack'), $('presetSel'));
 $('presetSel').addEventListener('change', e => {
   const p = PRESETS.find(x => x[0] === e.target.value);
   S.preset = p[0]; S.diam = p[2]; S.ballistic = p[3];
@@ -1117,7 +1122,7 @@ bind('fieldL', 'fieldL', v => v === '' ? '' : +v, () => { setDirty(); computeRes
 bind('zoneCols', 'cols', v => Math.max(1, Math.min(12, +v || 3)), () => { setDirty(); computeResult(); });
 bind('zoneRows', 'rows', v => Math.max(1, Math.min(12, +v || 3)), () => { setDirty(); computeResult(); });
 
-$('lenChips').innerHTML = LEN_CHIPS.map(([n, m]) => `<button data-m="${m}">${n} · ${m} m</button>`).join('');
+$('lenChips').innerHTML = LEN_CHIPS.map(([n, m]) => `<button data-m="${m}">${n}, ${m} m</button>`).join('');
 $('lenChips').addEventListener('click', e => {
   const m = e.target.dataset.m; if (!m) return;
   S.scaleLen = +m; S.lenUnit = 'm'; save(); syncInputs(); computeResult();

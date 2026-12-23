@@ -1,5 +1,5 @@
 // Canvas drawings can't use CSS variables directly, so read them here. Follows light/dark changes.
-const NAMES = ['ground', 'surface', 'sunk', 'line', 'ink', 'muted', 'ball', 'go', 'stop', 'info', 'spin', 'turf'];
+const NAMES = ['page', 'wash', 'line', 'ink', 'muted', 'ball', 'go', 'stop', 'info', 'spin', 'turf'];
 let cache = null;
 
 export function pal() {
@@ -9,10 +9,13 @@ export function pal() {
   }
   return cache;
 }
-export const font = (px, weight = 450) => `${weight} ${px}px "Instrument Sans", system-ui, sans-serif`;
+const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+export const isDark = () => darkQuery.matches;
+export const font = (px, weight = 450) => `${weight} ${px}px "Libre Franklin", system-ui, sans-serif`;
+export const slab = (px, weight = 600) => `${weight} ${px}px Besley, Rockwell, Georgia, serif`;
 
-// Redraw when the theme changes and once the web font has arrived.
+// Redraw when the theme changes and once the web fonts have arrived.
 export function onThemeChange(fn) {
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { cache = null; fn(); });
-  if (document.fonts) document.fonts.ready.then(fn);
+  darkQuery.addEventListener('change', () => { cache = null; fn(); });
+  if (document.fonts) Promise.all([document.fonts.load('600 16px Besley'), document.fonts.load('450 16px "Libre Franklin"')]).then(fn, () => {});
 }

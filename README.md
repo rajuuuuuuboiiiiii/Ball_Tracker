@@ -16,8 +16,8 @@ If the phone can't connect, allow PowerShell through Windows Firewall, or run `s
 
 - **Film side-on** to the throw, with the phone **held still** (a tripod or something to lean it on).
 - **Use a higher frame rate.** 60 fps is good and 120–240 fps slow-mo is best. For slow-mo, set *Slow-motion factor* (for example, 240 fps played back at 30 = 8).
-- **Scale → Draw line** over a known distance in the plane of the throw, such as pitch length or two cones. Without it, the app guesses the scale from the ball's size (rough), or reports pixels.
-- **Scale → Mark 4 corners** of a ground rectangle to get field zones, a top-down view, and landing coordinates in metres.
+- **Scale, Draw the line** over a known distance in the plane of the throw, such as pitch length or two cones. Without it, the app guesses the scale from the ball's size (rough), or reports pixels.
+- **Scale, Mark the corners** of a ground rectangle to get field zones, a top-down view, and landing coordinates in metres.
 - If auto-tracking picks the wrong thing: tap the ball first, trim to the throw, adjust *Motion sensitivity*, or use *Track it by hand*.
 
 ## Auto-tracking
@@ -33,8 +33,10 @@ Every clip you upload, link or record is auto-tracked as soon as it loads (you c
 
 Throw any object anywhere and see how the air changes its flight.
 
+- **The ground:** a side-on picture of the throw, drawn to scale. Drag the yellow handle to set the angle and speed together. The sky, rain, snow and windsock follow the conditions you set.
+- **The rack:** pick what to throw. The balls are drawn at their true relative sizes.
 - **Throw speed:** the simulator has its own speed, separate from anything measured in a video. Type one, drag the slider, pick a typical speed for the object, or press *Generate speed* for a random one between two limits you set. *From my video* switches to the speed and angle of your tracked throw, and *Custom speed* switches back to yours. The typical speeds are rough guides.
-- **Flight replay:** play the simulated flight on the graph at any speed from 0.01× to 50×, or drag through it. This is separate from the clip speed.
+- **Flight replay:** play the simulated flight at any speed from 0.01× to 50×, or drag through it. This is separate from the clip speed.
 - **Place & weather:** search any city, stadium or country, or use your location. Live temperature, humidity, station pressure and wind come from Open-Meteo (free, no key; needs internet on the phone).
 - **Altitude meter:** −1000 m to 9000 m (drag the meter or the slider). Pressure follows the barometric formula, and the air can cool 6.5 °C per km.
 - **Time of day:** uses the hourly forecast for that place (or a typical daily cycle if you typed the values yourself).
@@ -56,9 +58,10 @@ Throw any object anywhere and see how the air changes its flight.
 - `public/analysis.js` handles curve fitting, speeds, landing/bounce detection, and the field homography.
 - `public/sim.js` contains the atmosphere model (density, pressure, gravity) and the drag/lift flight integrator.
 - `public/simui.js` is the Simulate screen: throw speed, replay, weather, altitude meter, graphs, equations, the t-query and the what-ifs.
-- `public/style.css` and `public/theme.js` hold the design. Light and dark follow the device.
+- `public/scene.js` draws the ground, sky and altitude picture. `public/balls.js` holds the ball drawings and the rack.
+- `public/style.css` and `public/theme.js` hold the colours, type and layout. Light and dark follow the device.
 - `public/app.js` is the Measure screen: camera, live radar, recording, calibration, results, and export.
 
 ## Credits
 
-The interface was designed with guidance from [taste-skill](https://github.com/leonxlnx/taste-skill). The typeface is Instrument Sans, under the SIL Open Font License (`public/fonts/OFL.txt`). Weather and place search come from [Open-Meteo](https://open-meteo.com).
+The typefaces are Besley and Libre Franklin, both under the SIL Open Font License (see `public/fonts`). Weather and place search come from [Open-Meteo](https://open-meteo.com).

@@ -1,7 +1,9 @@
 // "Simulate" tab: place + weather + altitude -> air density -> drag-model flight, with graphs,
 // equations, a height-at-time query, per-factor explanations and what-if comparisons.
 import { OBJECTS, RHO_STD, G_STD, P_STD, SPIN_TILT, satVap, airDensity, gravity, pressureAt, stdPressure, viscosity, precipitation, magnusCL, simulate, stateAt } from './sim.js';
-import { pal, font, onThemeChange } from './theme.js';
+import { pal, font, isDark, onThemeChange } from './theme.js';
+import { BALLS, buildRack, syncRack } from './balls.js';
+import { drawScene, drawAltitude, armSpeed, niceStep, ALT_MIN, ALT_MAX } from './scene.js';
 
 const $ = id => document.getElementById(id);
 
@@ -33,24 +35,23 @@ const TYPICAL_SPEED = {
   amfootball: [40, 70, 90], rugby: [30, 50, 70], basketball: [20, 30, 45], volleyball: [40, 75, 115], golf: [130, 210, 280],
   vortex: [45, 80, 110], frisbee: [40, 70, 110], other: [30, 60, 100],
 };
-const LANDMARKS = [[-430, 'Dead Sea'], [0, 'Sea level'], [1609, 'Denver'], [2240, 'Mexico City'], [3640, 'La Paz'], [5364, 'Everest base'], [8849, 'Everest']];
 const WMO = c => c == null ? '' : c === 0 ? 'clear sky' : c <= 3 ? 'partly cloudy' : c <= 48 ? 'fog' : c <= 57 ? 'drizzle' : c <= 67 ? 'rain' : c <= 77 ? 'snow' : c <= 82 ? 'rain showers' : c <= 86 ? 'snow showers' : 'thunderstorm';
 
 const PLACES = [
-  { name: 'Standard sea level', why: 'The textbook reference: 15 °C, 1013 hPa, dry, still air.', alt: 0, T: 15, rh: 0, lat: 45 },
-  { name: 'Dead Sea (Jordan/Israel)', why: 'Lowest land on Earth: extra air above pushes pressure up to ~1065 hPa, the heat partly offsets it.', alt: -430, T: 32, rh: 35, lat: 31.5 },
-  { name: 'Mumbai, India (monsoon)', why: 'Hot and very humid at sea level. Humid air is slightly lighter, heat thins it more.', alt: 14, T: 29, rh: 88, lat: 19.1 },
-  { name: 'London, UK (winter)', why: 'Cold, damp, sea-level air is among the densest you will play in.', alt: 11, T: 5, rh: 85, lat: 51.5 },
-  { name: 'Dubai, UAE (summer)', why: 'Extreme heat expands the air a lot even at sea level.', alt: 5, T: 42, rh: 45, lat: 25.2 },
-  { name: 'Sydney Cricket Ground, Australia', why: 'Mild coastal conditions, close to the standard atmosphere.', alt: 40, T: 22, rh: 60, lat: -33.9 },
-  { name: 'Denver, USA (Coors Field)', why: 'A mile high: famous for long home runs because the air is ~17% thinner.', alt: 1609, T: 20, rh: 35, lat: 39.7 },
-  { name: 'Johannesburg, South Africa', why: 'Highveld cricket and rugby are played at ~1750 m, where the ball flies.', alt: 1753, T: 18, rh: 50, lat: -26.2 },
-  { name: 'Mexico City (Estadio Azteca)', why: 'At 2240 m the 1968 Olympics saw record long jumps and throws.', alt: 2240, T: 18, rh: 50, lat: 19.3 },
-  { name: 'La Paz, Bolivia', why: 'One of the highest stadiums in the world: about a third less air.', alt: 3640, T: 10, rh: 50, lat: -16.5 },
-  { name: 'Everest summit, Nepal', why: 'A third of sea-level pressure; drag almost disappears, it is also bitterly cold.', alt: 8849, T: -27, rh: 50, lat: 28.0 },
-  { name: 'McMurdo Station, Antarctica', why: 'Polar cold makes the air very dense, and gravity is strongest near the poles.', alt: 10, T: -25, rh: 70, lat: -77.8 },
-  { name: 'The Moon', why: 'No air at all and one-sixth gravity: a perfect parabola that goes very far.', special: { rho: 0, g: 1.62 } },
-  { name: 'Mars (Jezero crater)', why: 'Air is ~1.6% as dense as Earth’s and gravity is 38%: almost no drag, huge hang time.', special: { rho: 0.020, g: 3.71 } },
+  { name: 'Standard sea level', why: 'The conditions textbooks use: 15 °C, 1013 hPa, dry and still.', alt: 0, T: 15, rh: 0, lat: 45 },
+  { name: 'Dead Sea', why: 'The lowest land on Earth. Pressure is up around 1065 hPa, though the heat cancels some of it.', alt: -430, T: 32, rh: 35, lat: 31.5 },
+  { name: 'Mumbai in the monsoon', why: 'Hot and very humid, at sea level.', alt: 14, T: 29, rh: 88, lat: 19.1 },
+  { name: 'London in winter', why: 'Cold air at sea level is about as thick as it gets for most games.', alt: 11, T: 5, rh: 85, lat: 51.5 },
+  { name: 'Dubai in summer', why: 'The heat thins the air a lot, even at sea level.', alt: 5, T: 42, rh: 45, lat: 25.2 },
+  { name: 'Sydney Cricket Ground', why: 'Mild and near the coast, so close to standard.', alt: 40, T: 22, rh: 60, lat: -33.9 },
+  { name: 'Coors Field, Denver', why: 'A mile up, and known for its home runs.', alt: 1609, T: 20, rh: 35, lat: 39.7 },
+  { name: 'Johannesburg', why: 'Cricket and rugby are played here at about 1750 m.', alt: 1753, T: 18, rh: 50, lat: -26.2 },
+  { name: 'Estadio Azteca, Mexico City', why: 'Jumping records tumbled at this city’s 1968 Olympics.', alt: 2240, T: 18, rh: 50, lat: 19.3 },
+  { name: 'La Paz, Bolivia', why: 'One of the highest big stadiums in the world, with a third less air.', alt: 3640, T: 10, rh: 50, lat: -16.5 },
+  { name: 'Top of Everest', why: 'A third of the pressure at sea level, and bitterly cold.', alt: 8849, T: -27, rh: 50, lat: 28.0 },
+  { name: 'McMurdo Station, Antarctica', why: 'Polar cold thickens the air, and gravity is strongest near the poles.', alt: 10, T: -25, rh: 70, lat: -77.8 },
+  { name: 'The Moon', why: 'No air, and a sixth of the gravity.', special: { rho: 0, g: 1.62 } },
+  { name: 'Mars', why: 'Very little air, and 38% of the gravity.', special: { rho: 0.020, g: 3.71 } },
 ];
 
 let api = null;
@@ -61,7 +62,7 @@ const C = {
 };
 const L = { v0: 30, angle: 35, h0: 1.8, obj: 'cricket', ...OBJECTS.cricket, spin: { rpm: 0, type: 'none', tilt: 0 }, wet: null,
   src: 'custom', custom: null, gen: null }; // src: where the speed comes from; custom: your values, kept while the video's are in use; gen: random range (m/s)
-const V = { distUnit: 'm', chart: 'path', overlay: null, cursor: null, tSim: null, rate: 1 };
+const V = { distUnit: 'm', chart: 'path', overlay: null, cursor: null, tSim: null, rate: 1, aiming: false };
 const play = { t: null, on: false, last: 0 }; // simulated-flight replay; its speed is separate from the clip's
 const state = {};
 
@@ -87,12 +88,14 @@ function save() {
 function fmtD(m, unit = V.distUnit) {
   const [f, u] = DIST[unit];
   const v = m * f, a = Math.abs(v);
-  const dec = a >= 1000 ? 0 : a >= 100 ? 1 : a >= 10 ? 1 : a >= 1 ? 2 : 3;
+  const dec = a >= 1000 ? 0 : a >= 100 ? 1 : a >= 10 ? 1 : a >= 1 || ['m', 'ft', 'yd', 'cm', 'in'].includes(unit) ? 2 : 3;
   return `${v.toFixed(dec)} ${u}`;
 }
 const spdU = () => SPEED[api.getSpeedUnit()] || SPEED.kmh;
 const fmtS = mps => `${(mps * spdU()[0]).toFixed(1)} ${spdU()[1]}`;
 const esc = s => String(s).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
+// Formulas are written as plain text; this sets their subscripts and powers of ten.
+const maths = h => h.replace(/_([A-Za-z]+(?:,[xyz])?)/g, '<sub>$1</sub>').replace(/(\d)e([+-]\d+)/g, (_, d, p) => `${d} × 10<sup>${+p < 0 ? '−' : ''}${Math.abs(p)}</sup>`);
 const pct = (a, b) => (a / b - 1) * 100;
 const signed = (v, s) => (v >= 0 ? '+' : '−') + s;
 const clockStr = h => { const hh = Math.floor(h), mm = Math.round((h - hh) * 60); return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`; };
@@ -198,6 +201,7 @@ function syncInputs() {
   $('angVal').textContent = `${+L.angle.toFixed(1)}°`;
   set('h0Input', +L.h0.toFixed(2));
   $('simObjSel').value = L.obj;
+  syncRack($('simRack'), L.obj);
   set('massInput', +(L.m * 1000).toFixed(1));
   set('diaInput', +(L.d * 100).toFixed(2));
   set('cdInput', L.cd);
@@ -210,7 +214,7 @@ function editWeather(key, v) {
   if (C.live) {
     const site = siteAt(C.hour);
     Object.assign(C, { T: site.T, rh: site.rh, p: site.p, wind: site.wind, windFrom: site.windFrom, rain: site.rain, snow: site.snow, live: false, refHour: C.hour });
-    $('placeState').textContent = `${C.name} — edited by you (live weather off)`;
+    $('placeState').textContent = `${C.name}, with your own weather`;
   } else if (key === 'T' || key === 'rh') C.refHour = C.hour;
   C[key] = v;
   schedule();
@@ -251,11 +255,11 @@ async function loadPlace(pl) {
     C.nowHour = Math.round((+tm[0] + +tm[1] / 60) * 2) / 2 % 24;
     C.hour = C.refHour = C.nowHour;
     Object.assign(C, C.current, { live: true, tz: j.timezone_abbreviation || j.timezone || '', weather: WMO(cur.weather_code), mslp: cur.pressure_msl });
-    $('placeState').textContent = `${pl.name} · live weather · ${C.weather}, sea-level pressure ${cur.pressure_msl?.toFixed(0)} hPa`;
+    $('placeState').textContent = `${pl.name}, weather right now: ${C.weather}`;
   } catch {
     C.live = false; C.hourly = null; C.current = null;
     if (pl.elevation != null) { C.siteElev = C.alt = pl.elevation; C.p = stdPressure(pl.elevation); }
-    $('placeState').textContent = `${pl.name} · couldn’t get live weather, using typical values — edit them below.`;
+    $('placeState').textContent = `Couldn’t get live weather for ${pl.name}. These are typical values, which you can change.`;
   }
   V.overlay = null;
   schedule();
@@ -271,44 +275,13 @@ function useMyLocation() {
 }
 
 // ---------- altitude meter ----------
-const ALT_MIN = -1000, ALT_MAX = 9000;
 function drawGauge() {
-  const cv = $('altGauge'), dpr = window.devicePixelRatio || 1;
-  const w = cv.clientWidth || 140, h = +cv.getAttribute('height');
+  const cv = $('altGauge'), dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = w > 340 ? 290 : 240;
+  if (!w) return;
   cv.width = w * dpr; cv.height = h * dpr; cv.style.height = h + 'px';
   const g = cv.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const top = 14, bot = h - 14, Y = a => bot - (a - ALT_MIN) / (ALT_MAX - ALT_MIN) * (bot - top);
-  const bx = 10, bw = 16;
-  // column: thin air (top) to thick air (bottom); below sea level tinted water-blue
-  const grad = g.createLinearGradient(0, top, 0, Y(0));
-  const P = pal();
-  grad.addColorStop(0, P.sunk); grad.addColorStop(1, P.info);
-  g.fillStyle = grad; g.fillRect(bx, top, bw, Y(0) - top);
-  g.fillStyle = P.go; g.fillRect(bx, Y(0), bw, bot - Y(0));
-  g.font = font(13);
-  g.textBaseline = 'middle';
-  for (const [a, n] of LANDMARKS) {
-    const y = Y(a);
-    g.strokeStyle = a === 0 ? P.ink : P.muted; g.lineWidth = a === 0 ? 1.5 : 1;
-    g.beginPath(); g.moveTo(bx, y); g.lineTo(bx + bw + 4, y); g.stroke();
-    if (w > 90 && Math.abs(y - Y(C.alt)) > 17) { g.fillStyle = a === 0 ? P.ink : P.muted; g.fillText(n, bx + bw + 7, y); }
-  }
-  if (C.live || C.siteElev) {
-    const y = Y(C.siteElev);
-    g.strokeStyle = P.go; g.setLineDash([3, 2]); g.beginPath(); g.moveTo(bx - 4, y); g.lineTo(bx + bw + 4, y); g.stroke(); g.setLineDash([]);
-  }
-  const y = Y(Math.max(ALT_MIN, Math.min(ALT_MAX, C.alt)));
-  g.fillStyle = P.ball;
-  g.beginPath(); g.moveTo(bx + bw + 2, y); g.lineTo(bx + bw + 12, y - 6); g.lineTo(bx + bw + 12, y + 6); g.fill();
-  g.fillRect(bx - 3, y - 1.5, bw + 6, 3);
-    const label = `${Math.round(C.alt)} m`;
-  g.font = font(15, 650);
-  const tw = g.measureText(label).width;
-  const lx = Math.min(w - tw - 6, bx + bw + 14), ly = Math.max(top + 8, Math.min(bot - 8, y));
-  g.fillStyle = P.ground; g.fillRect(lx - 3, ly - 10, w - lx + 3, 20);
-  g.fillStyle = P.ball; g.fillText(label, lx, ly);
-  cv._toAlt = py => ALT_MIN + (bot - py) / (bot - top) * (ALT_MAX - ALT_MIN);
+  cv._toAlt = drawAltitude(g, w, h, { alt: C.alt, dark: isDark() });
 }
 
 // ---------- rendering ----------
@@ -328,27 +301,28 @@ function renderAir() {
   const Re = e.rho * L.v0 * L.d / viscosity(e.T);
   tiles('airStats', [
     ['Air density ρ', `${e.rho.toFixed(3)} kg/m³`],
-    ['vs sea-level standard', `${signed(pct(e.rho, RHO_STD), Math.abs(pct(e.rho, RHO_STD)).toFixed(1))}%`, e.rho < RHO_STD ? 'go' : 'stop'],
+    ['Compared with standard air', `${signed(pct(e.rho, RHO_STD), Math.abs(pct(e.rho, RHO_STD)).toFixed(1))}%`, e.rho < RHO_STD ? 'go' : 'stop'],
     ['Pressure at altitude', `${e.p.toFixed(1)} hPa`],
     ['Temperature at altitude', `${e.T.toFixed(1)} °C`],
     ['Humidity', `${Math.round(e.rh)}%`],
     ['Gravity g', `${e.g.toFixed(4)} m/s²`],
     ['Wind on the throw', windText(e)],
     ['Terminal velocity', isFinite(s.terminal) ? fmtS(s.terminal) : '∞ (no air)'],
-    ['Reynolds number', e.rho > 0 ? Re.toExponential(2) : '—'],
-    ['Rain / snow', isWet(e) ? `${e.rain.toFixed(1)} mm/h rain${e.snow ? `, ${e.snow.toFixed(1)} cm/h snow` : ''} · ball ${(wetFrac(e) * 100).toFixed(1)}% heavier` : 'dry'],
-    ['Spin', spinNow().rpm > 0 ? `${spinNow().rpm} rpm ${L.spin.type === 'gyro' ? 'spiral' : 'S = ' + s.spinParam.toFixed(3) + ', C_L = ' + s.magnusCL0.toFixed(3)}` : 'none'],
-    ['Place · time', `${esc(C.name)}, ${clockStr(C.hour)}${C.live && C.weather ? ', ' + C.weather : ''}`],
+    ['Reynolds number', e.rho > 0 ? maths(Re.toExponential(2)) : 'none'],
+    ['Rain and snow', isWet(e) ? `${e.rain.toFixed(1)} mm/h rain${e.snow ? `, ${e.snow.toFixed(1)} cm/h snow` : ''}, ball ${(wetFrac(e) * 100).toFixed(1)}% heavier` : 'dry'],
+    ['Spin', spinNow().rpm > 0 ? `${spinNow().rpm} rpm ${L.spin.type === 'gyro' ? 'spiral' : `(factor ${s.spinParam.toFixed(3)}, lift ${s.magnusCL0.toFixed(3)})`}` : 'none'],
+    ['Where and when', `${esc(C.name)}, ${clockStr(C.hour)}${C.live && C.weather ? ', ' + C.weather : ''}`],
   ]);
 }
 
 function renderFinals() {
   const s = state.sim;
+  $('fTime').textContent = `${s.flightTime.toFixed(2)} s`;
   $('fPath').textContent = fmtD(s.pathLength);
   $('fRange').textContent = fmtD(s.range);
   $('fApex').textContent = fmtD(s.apex.y);
-  const all = m => ['m', 'ft', 'yd', 'in'].filter(u => u !== V.distUnit).map(u => fmtD(m, u)).join(' · ');
-  $('finalsAll').innerHTML = `Through the air: ${all(s.pathLength)}<br>Landed away: ${all(s.range)}<br>Highest: ${all(s.apex.y)} above the ground`;
+  const all = m => ['m', 'ft', 'yd', 'in'].filter(u => u !== V.distUnit).map(u => fmtD(m, u)).join(', ');
+  $('finalsAll').innerHTML = `Distance: ${all(s.range)}<br>Highest: ${all(s.apex.y)}<br>Through the air: ${all(s.pathLength)}`;
 }
 
 function renderFlight() {
@@ -364,7 +338,7 @@ function renderFlight() {
     ['Landing speed', fmtS(s.landSpeed), 'stop'],
     ['Time in the air', `${s.flightTime.toFixed(3)} s`],
     ['Time to highest point', `${s.apex.t.toFixed(3)} s`],
-    ['Highest point at', `${fmtD(s.apex.x)} downrange`],
+    ['Highest point is', `${fmtD(s.apex.x)} out`],
     ['Impact angle', `${s.impactAngle.toFixed(1)}° below horizontal`],
     ['Sideways drift (wind)', Math.abs(s.drift) < 0.005 ? 'none' : `${fmtD(Math.abs(s.drift))} ${s.drift > 0 ? 'right' : 'left'}`],
     ['Peak air drag', `${peakDrag.toFixed(2)} N (${(peakDrag / (m * state.env.g)).toFixed(2)}× its weight)`],
@@ -422,27 +396,29 @@ function renderEquations() {
   state.fit = fit;
   const vac = [L.h0, Math.tan(th), -e.g / (2 * vx0 * vx0)];
   const k = s.kd, sp = spinNow(), spinOn = sp.rpm > 0 && !sp.gyro, wet = isWet(e);
-  const terms = ['−½·ρ·C_d·A·|v − w|·(v − w)', '− m·g·ŷ'];
-  if (L.cl > 0) terms.push('+ ½·ρ·C_L·A·|v − w|²·n̂');
-  if (spinOn) terms.push('+ ½·ρ·A·C_M(S)·|v − w|²·(ω̂ × v̂_r)');
+  const terms = ['−½·ρ·C_d·A·|v − w|·(v − w)', '− m·g·y'];
+  if (L.cl > 0) terms.push('+ ½·ρ·C_L·A·|v − w|²·n (n points up, square to the airflow)');
+  if (spinOn) terms.push('+ ½·ρ·A·C_M(S)·|v − w|²·(ω × v_r) / |ω × v_r|');
   if (wet) terms.push('− W·A·|v − u|·(v − u)');
   const mag = spinOn ? `
     <div>Spin (Magnus effect). The ball drags air around with it, so the air is deflected one way and the ball is pushed the other:</div>
     <div class="f">ω = ${sp.rpm} rpm = ${(sp.rpm * 2 * Math.PI / 60).toFixed(1)} rad/s, axis tilt ${sp.tilt}°  (fades e^(−t/25 s))
-S = r·ω / v_r = ${s.spinParam.toFixed(3)} at launch   →   C_M = 1 / (2 + 1/S) = ${s.magnusCL0.toFixed(3)}
+S = r·ω / v_r = ${s.spinParam.toFixed(3)} at launch
+C_M = 1 / (2 + 1/S) = ${s.magnusCL0.toFixed(3)}
 Magnus force at launch = ½·ρ·A·C_M·v² = ${s.samples[0].fm.toFixed(3)} N</div>` : '';
   const pr = wet ? `
     <div>Rain/snow. The ball sweeps through falling water and absorbs its momentum. W is water mass per m³ of air, u is the drops’ velocity (falling, carried by the wind):</div>
     <div class="f">${e.precip.map(p => `${p.kind}: W = ${num(p.W * 1000)} g/m³, falling at ${p.vf.toFixed(1)} m/s`).join('\n')}
 soaked ball mass = ${L.m.toFixed(4)} × (1 + ${wetFrac(e).toFixed(3)}) = ${s.mass.toFixed(4)} kg
 impact force at launch ≈ ${s.samples[0].fp.toFixed(4)} N (${(s.samples[0].fp / Math.max(1e-9, s.samples[0].fd) * 100).toFixed(2)}% of air drag)</div>` : '';
-  $('equations').innerHTML = `
-    <div>Newton’s second law: gravity, air drag${L.cl > 0 ? ', disc lift' : ''}${spinOn ? ', spin (Magnus)' : ''}${wet ? ', rain/snow impacts' : ''} (v = velocity, w = wind):</div>
+  $('equations').innerHTML = maths(`
+    <div>Newton’s second law: gravity, air drag${L.cl > 0 ? ', disc lift' : ''}${spinOn ? ', spin (Magnus)' : ''}${wet ? ', rain/snow impacts' : ''} (v is velocity, w is wind, y points up):</div>
     <div class="f">m·dv/dt = ${terms.join(' ')}</div>
     <div>With these conditions:</div>
     <div class="f">ρ = ${e.rho.toFixed(4)} kg/m³   C_d = ${L.cd}   A = π·d²/4 = ${num(s.A)} m²   m = ${s.mass.toFixed(4)} kg   g = ${e.g.toFixed(4)} m/s²
 w = (${e.wx.toFixed(2)}, 0, ${e.wz.toFixed(2)}) m/s
-k = ½·ρ·C_d·A / m = ${num(k)} 1/m   →   drag deceleration = k·v² = ${(k * L.v0 * L.v0).toFixed(2)} m/s² at launch (${(k * L.v0 * L.v0 / e.g).toFixed(2)} g)</div>${mag}${pr}
+k = ½·ρ·C_d·A / m = ${num(k)} 1/m
+drag slows it by k·v² = ${(k * L.v0 * L.v0).toFixed(2)} m/s² at launch (${(k * L.v0 * L.v0 / e.g).toFixed(2)} g)</div>${mag}${pr}
     <div>Component form (v_r = |v − w|), solved step-by-step with Runge–Kutta (Δt = 0.5 ms)${spinOn || wet ? '; spin and rain terms add to these' : ''}:</div>
     <div class="f">dvx/dt = −k·v_r·(vx − wx)${spinOn ? ' + a_M,x' : ''}${wet ? ' + a_rain,x' : ''}
 dvy/dt = −k·v_r·vy − g${spinOn ? ' + a_M,y' : ''}${wet ? ' + a_rain,y' : ''}
@@ -452,10 +428,11 @@ x(0) = 0,  y(0) = ${L.h0.toFixed(2)} m,  vx(0) = v0·cos θ = ${vx0.toFixed(3)} 
     <div class="f">y(x) ≈ ${polyText(fit.coef)}</div>
     <div>Without air (ρ = 0) the path is an exact parabola:</div>
     <div class="f">y(x) = ${polyText(vac)}
-→ lands at x = ${state.vac.range.toFixed(2)} m, peaks at ${state.vac.apex.y.toFixed(2)} m</div>
+lands at x = ${state.vac.range.toFixed(2)} m, peaks at ${state.vac.apex.y.toFixed(2)} m</div>
     <div>Drag force along the path, and the speed it would fall at forever (terminal velocity):</div>
-    <div class="f">F_d(t) = ½·ρ·C_d·A·v_r(t)²  — ${s.samples[0].fd.toFixed(2)} N at launch, ${s.apex.fd.toFixed(2)} N at the top, ${s.samples[s.samples.length - 1].fd.toFixed(2)} N at landing
-v_t = √(2·m·g / (ρ·C_d·A)) = ${isFinite(s.terminal) ? s.terminal.toFixed(1) + ' m/s' : '∞'}</div>`;
+    <div class="f">F_d(t) = ½·ρ·C_d·A·v_r(t)²
+${s.samples[0].fd.toFixed(2)} N at launch, ${s.apex.fd.toFixed(2)} N at the top, ${s.samples[s.samples.length - 1].fd.toFixed(2)} N at landing
+v_t = √(2·m·g / (ρ·C_d·A)) = ${isFinite(s.terminal) ? s.terminal.toFixed(1) + ' m/s' : '∞'}</div>`);
 }
 
 // One-at-a-time contribution of each condition, compared with how the throw does right now.
@@ -463,35 +440,37 @@ function renderFactors() {
   const e = state.env, base = quick(e).range;
   const with_ = over => quick({ ...e, ...over }).range;
   const f = [
-    ['Altitude & pressure', base - with_({ rho: airDensity(e.T, P_STD, e.rh) })],
+    ['Altitude and pressure', base - with_({ rho: airDensity(e.T, P_STD, e.rh) })],
     ['Temperature', base - with_({ rho: airDensity(15, e.p, e.rh) })],
     ['Humidity', base - with_({ rho: airDensity(e.T, e.p, 0) })],
     ['Wind', base - with_({ wx: 0, wz: 0 })],
-    ['Gravity (latitude)', base - with_({ g: G_STD })],
-    ['Time of day (3 pm vs 5 am)', quick(envFrom(siteAt(15))).range - quick(envFrom(siteAt(5))).range],
-    ['Rain / snow', base - with_({ precip: [], rain: 0, snow: 0 })],
+    ['Gravity', base - with_({ g: G_STD })],
+    ['3 pm instead of 5 am', quick(envFrom(siteAt(15))).range - quick(envFrom(siteAt(5))).range],
+    ['Rain and snow', base - with_({ precip: [], rain: 0, snow: 0 })],
     ['Spin', base - quick(e, launchNow({ rpm: 0 })).range],
   ];
   state.factors = f;
   const mx = Math.max(...f.map(x => Math.abs(x[1])), 1e-6);
   $('factors').innerHTML = f.map(([n, d]) => {
     const w = Math.abs(d) / mx * 50;
-    return `<div class="factor"><span>${n}</span><div class="bar"><i style="left:${d >= 0 ? 50 : 50 - w}%;width:${w}%;background:${d >= 0 ? 'var(--go)' : 'var(--stop)'}"></i></div><span class="num ${Math.abs(d) < 0.0005 ? '' : d > 0 ? 'up' : 'down'}">${Math.abs(d) < 0.0005 ? 'none' : signed(d, fmtD(Math.abs(d)))}</span></div>`;
-  }).join('') + `<p>How much each condition adds to (+) or takes away from (−) the landing distance, compared with a 15 °C, 1013 hPa, dry, calm, standard-gravity day and a throw with no spin.</p>`;
+    return `<div class="factor"><span>${n}</span><div class="bar"><i style="left:${d >= 0 ? 50 : 50 - w}%;width:${w}%;background:${d >= 0 ? 'var(--go)' : 'var(--stop)'}"></i></div><span class="num ${Math.abs(d) < 0.005 ? '' : d > 0 ? 'up' : 'down'}">${Math.abs(d) < 0.005 ? 'none' : signed(d, fmtD(Math.abs(d)))}</span></div>`;
+  }).join('') + `<p>Compared with a calm, dry day at 15 °C and 1013 hPa, thrown with no spin.</p>`;
 
   const dr = pct(e.rho, RHO_STD), drag0 = state.sim.kd * L.v0 * L.v0;
   const site = siteAt(C.hour), s5 = siteAt(5), s15 = siteAt(15);
   const pv = e.rh / 100 * satVap(e.T);
-  $('explain').innerHTML = `
-    <p><b>Air density is the key number.</b> Drag force is ½·ρ·C<sub>d</sub>·A·v², so it rises and falls in step with the density ρ. Here ρ = ${e.rho.toFixed(3)} kg/m³, ${Math.abs(dr).toFixed(1)}% ${dr < 0 ? 'thinner' : 'denser'} than the 1.225 kg/m³ standard. Right after release the air slows this ${OBJ_NAMES[L.obj].toLowerCase()} by ${drag0.toFixed(1)} m/s every second.</p>
-    <p><b>Altitude & barometric pressure.</b> Pressure is the weight of the air above you. At ${Math.round(C.alt)} m it is ${e.p.toFixed(0)} hPa${C.alt < 0 ? ', higher than at sea level, because there is extra air above you below sea level' : C.alt > 0 ? ', and it falls by roughly 12% per 1000 m climbed' : ''}. Density is proportional to pressure, so higher ground means less drag, a faster ball for longer, and a longer carry. That is why balls fly at Denver, Johannesburg and Mexico City.</p>
-    <p><b>Temperature.</b> Warm air expands (ρ = p / R·T), so every +10 °C makes air about 3.5% thinner. It is ${e.T.toFixed(1)} °C here${C.lapse && C.alt !== C.siteElev ? ' (the air cools about 6.5 °C per 1000 m of height)' : ''}.</p>
-    <p><b>Humidity.</b> Surprisingly, humid air is <i>lighter</i>: water vapour molecules (18 g/mol) replace heavier nitrogen and oxygen (~29 g/mol). At ${Math.round(e.rh)}% humidity the vapour pressure is ${pv.toFixed(1)} hPa, which makes the air ${((1 - airDensity(e.T, e.p, e.rh) / airDensity(e.T, e.p, 0)) * 100).toFixed(2)}% lighter than dry air. The effect is small except in hot, humid places.</p>
-    <p><b>Time of day.</b> The sun drives the daily temperature cycle. At this place it is about ${s5.T.toFixed(0)} °C at 5 am and ${s15.T.toFixed(0)} °C at 3 pm${C.live ? ' (forecast)' : ' (typical swing)'}. Warmer afternoon air is thinner, and wind often picks up in the afternoon too.</p>
-    <p><b>Wind.</b> Drag depends on speed <i>relative to the air</i>. A tailwind lowers that relative speed, so there is less drag and a push forward. A headwind does the opposite. A crosswind pushes the ball sideways (drift). Right now: ${windText(e)}${site.wind > 0.05 ? `, wind from ${Math.round(site.windFrom)}° with the throw heading ${Math.round(C.heading)}°` : ''}.</p>
-    <p><b>Gravity & location on Earth.</b> Earth’s spin and its bulge at the equator make gravity about 0.5% weaker at the equator (9.780 m/s²) than at the poles (9.832 m/s²). It also weakens slightly with height. Weaker gravity means more hang time. At latitude ${C.lat.toFixed(1)}° and ${Math.round(C.alt)} m, g = ${e.g.toFixed(4)} m/s².</p>
-    <p><b>Rain & snow.</b> ${C.live && C.weather ? `It’s ${C.weather} there right now. ` : ''}Falling rain is a cloud of water the ball has to push through: each drop it hits takes some of its momentum. Even a downpour holds only a few grams of water per cubic metre, so impacts add only about 0.1–2% to the drag. The bigger effect is a <b>soaked ball</b>: leather and felt absorb water (a wet tennis ball can be ~10% heavier). A heavier ball is harder to throw fast, though for the same launch speed it holds its speed slightly better. Snowflakes fall slowly (~1 m/s) and the cold air beneath them is dense. Rain also pushes humidity to ~100%, which makes the air a little <i>lighter</i>. ${isWet(e) ? `Right now: ${e.rain.toFixed(1)} mm/h rain${e.snow ? `, ${e.snow.toFixed(1)} cm/h snow` : ''}.` : 'Right now it’s dry.'}</p>
-    <p><b>Spin (Magnus effect).</b> A spinning ball drags a thin layer of air around with it. The air is thrown off one side, so the ball is pushed the opposite way. <b>Backspin</b> lifts, which is why a fastball “rises” and a golf drive carries. <b>Topspin</b> dips, as in a tennis forehand or a dipping free kick. <b>Sidespin</b> curves sideways (a curling free kick, a spinner’s drift). <b>Rifle spin</b> on a spiral or a vortex only steadies it. Strength grows with the spin factor S = r·ω/v and with air density, so spin curves less at altitude and not at all on the Moon. Cricket swing comes from the seam, not spin, but it behaves much like a little sidespin. ${spinNow().rpm > 0 && !spinNow().gyro && state.noSpin ? `This throw’s spin moves its landing ${signed(state.sim.range - state.noSpin.range, fmtD(Math.abs(state.sim.range - state.noSpin.range)))} and curves it ${fmtD(Math.abs(state.sim.drift - state.noSpin.drift))} sideways.` : ''}</p>`;
+  const ex = [
+    ['Air density', `Drag is ½·ρ·C<sub>d</sub>·A·v², so it goes up and down in step with ρ, the density of the air. Here ρ is ${e.rho.toFixed(3)} kg/m³, ${Math.abs(dr).toFixed(1)}% ${dr < 0 ? 'thinner' : 'denser'} than the 1.225 used as standard. As it leaves the hand, this ${OBJ_NAMES[L.obj].toLowerCase()} loses ${drag0.toFixed(1)} m/s of speed every second to the air.`],
+    ['Altitude and pressure', `Pressure is the weight of the air above you. At ${Math.round(C.alt)} m it is ${e.p.toFixed(0)} hPa${C.alt < 0 ? ', more than at sea level because there is extra air overhead' : C.alt > 0 ? ', and it drops by about 12% for every 1000 m you climb' : ''}. Half the pressure means half the density and half the drag, which is why balls carry in Denver, Johannesburg and Mexico City.`],
+    ['Temperature', `Warm air spreads out. Every extra 10 °C makes it about 3.5% thinner. It is ${e.T.toFixed(1)} °C here${C.lapse && C.alt !== C.siteElev ? ', allowing for 6.5 °C of cooling per 1000 m climbed' : ''}.`],
+    ['Humidity', `Humid air is lighter than dry air, because a water molecule weighs less than the nitrogen or oxygen it replaces. At ${Math.round(e.rh)}% humidity the water vapour adds ${pv.toFixed(1)} hPa and makes the air ${((1 - airDensity(e.T, e.p, e.rh) / airDensity(e.T, e.p, 0)) * 100).toFixed(2)}% lighter. You would only notice it somewhere hot and sticky.`],
+    ['Time of day', `It is about ${s5.T.toFixed(0)} °C here at 5 am and ${s15.T.toFixed(0)} °C at 3 pm${C.live ? ' in today’s forecast' : ', going by a typical day'}. The warmer afternoon air is thinner. Afternoons also tend to be windier.`],
+    ['Wind', `Drag depends on how fast the ball moves through the air, not over the ground. A tailwind means less rushing past, so less drag. A headwind means more. A crosswind carries it sideways. Right now it is ${windText(e)}${site.wind > 0.05 ? `, blowing from ${Math.round(site.windFrom)}° while you throw towards ${Math.round(C.heading)}°` : ''}.`],
+    ['Gravity', `The Earth spins and bulges, so gravity is about 0.5% weaker at the equator (9.780 m/s²) than at the poles (9.832). It also fades a little with height. At latitude ${C.lat.toFixed(1)}° and ${Math.round(C.alt)} m it is ${e.g.toFixed(4)} m/s².`],
+    ['Rain and snow', `${C.live && C.weather ? `The forecast there says ${C.weather}. ` : ''}Every drop the ball hits takes a little of its momentum, but even a downpour holds only a few grams of water per cubic metre, so that adds 0.1 to 2% to the drag. A soaked ball matters more: a wet tennis ball can be 10% heavier. It is harder to throw fast, but holds its speed better once it is moving. ${isWet(e) ? `Right now: ${e.rain.toFixed(1)} mm/h of rain${e.snow ? ` and ${e.snow.toFixed(1)} cm/h of snow` : ''}.` : 'It’s dry right now.'}`],
+    ['Spin', `A spinning ball drags air around with it and throws it off to one side, which pushes the ball the other way (the Magnus effect). Backspin holds a golf drive up. Topspin makes a forehand dip. Sidespin bends a free kick. The spiral on a football or vortex only keeps it steady. Thin air weakens all of this, and on the Moon it does nothing. Cricket swing comes from the seam, though it looks much like a little sidespin. ${spinNow().rpm > 0 && !spinNow().gyro && state.noSpin ? `This throw’s spin moves the landing ${signed(state.sim.range - state.noSpin.range, fmtD(Math.abs(state.sim.range - state.noSpin.range)))} and bends it ${fmtD(Math.abs(state.sim.drift - state.noSpin.drift))} sideways.` : ''}`],
+  ];
+  $('explain').innerHTML = ex.map(([t, b]) => `<div><h3>${t}</h3><p>${b}</p></div>`).join('');
 }
 
 function scenarioEnv(sc) {
@@ -503,23 +482,22 @@ function scenarioEnv(sc) {
 }
 
 function hereScenarios() {
-  const out = [
-    { name: 'Here at 5 am', why: 'Coolest part of the day: denser air.', here: () => envFrom(siteAt(5)) },
-    { name: 'Here at 3 pm', why: 'Warmest part of the day: thinner air.', here: () => envFrom(siteAt(15)) },
-    { name: 'Here, bone-dry air (0%)', why: 'Dry air is slightly heavier than humid air.', here: e => ({ ...e, rh: 0, rho: airDensity(e.T, e.p, 0) }) },
-    { name: 'Here, saturated air (100%)', why: 'Maximum water vapour: lightest possible air at this temperature.', here: e => ({ ...e, rh: 100, rho: airDensity(e.T, e.p, 100) }) },
-    { name: 'Here, 10 m/s headwind', why: 'More air rushing past the ball means much more drag.', here: e => ({ ...e, wx: -10, wz: 0 }) },
-    { name: 'Here, 10 m/s tailwind', why: 'The air moves with the ball: less drag, plus a push.', here: e => ({ ...e, wx: 10, wz: 0 }) },
-    { name: 'Here, 10 m/s crosswind', why: 'Blows the ball sideways. The range barely changes but it drifts.', here: e => ({ ...e, wx: 0, wz: 10 }) },
-    { name: 'Here, 2000 m higher', why: 'Same weather, but climb 2 km: pressure drops ~22%.', here: () => envFrom(siteAt(C.hour), C.alt + 2000) },
-    { name: 'Here in heavy rain (25 mm/h)', why: 'Drops steal momentum, the ball soaks up water, and the air is saturated.', here: () => envFrom({ ...siteAt(C.hour), rain: 25, snow: 0, rh: 100 }) },
-    { name: 'Here in a snowstorm (3 cm/h, −2 °C)', why: 'Slow-falling flakes plus cold, dense air.', here: () => envFrom({ ...siteAt(C.hour), rain: 0, snow: 3, T: -2, rh: 95 }) },
-    { name: 'No spin', why: 'The same throw with the ball not rotating.', here: e => e, launch: () => launchNow({ rpm: 0 }) },
-    { name: 'Strong backspin (3000 rpm)', why: 'Magnus lift holds the ball up: higher and longer.', here: e => e, launch: () => launchNow({ rpm: 3000, tilt: 0 }) },
-    { name: 'Heavy topspin (3000 rpm)', why: 'Magnus force pushes down: it dips early.', here: e => e, launch: () => launchNow({ rpm: 3000, tilt: 180 }) },
-    { name: 'Sidespin, curving right (2000 rpm)', why: 'The ball swerves sideways like a curling free kick.', here: e => e, launch: () => launchNow({ rpm: 2000, tilt: 90 }) },
+  return [
+    { name: 'Here at 5 am', why: 'The coldest part of the day.', here: () => envFrom(siteAt(5)) },
+    { name: 'Here at 3 pm', why: 'The warmest part of the day.', here: () => envFrom(siteAt(15)) },
+    { name: 'Here in bone-dry air', why: '0% humidity.', here: e => ({ ...e, rh: 0, rho: airDensity(e.T, e.p, 0) }) },
+    { name: 'Here in fully humid air', why: '100% humidity.', here: e => ({ ...e, rh: 100, rho: airDensity(e.T, e.p, 100) }) },
+    { name: 'Here into a headwind', why: '10 m/s in your face.', here: e => ({ ...e, wx: -10, wz: 0 }) },
+    { name: 'Here with a tailwind', why: '10 m/s at your back.', here: e => ({ ...e, wx: 10, wz: 0 }) },
+    { name: 'Here in a crosswind', why: '10 m/s from the left.', here: e => ({ ...e, wx: 0, wz: 10 }) },
+    { name: 'Here but 2000 m higher', why: 'The same weather, up a mountain.', here: () => envFrom(siteAt(C.hour), C.alt + 2000) },
+    { name: 'Here in heavy rain', why: '25 mm/h, with a soaked ball.', here: () => envFrom({ ...siteAt(C.hour), rain: 25, snow: 0, rh: 100 }) },
+    { name: 'Here in a snowstorm', why: '3 cm/h at −2 °C.', here: () => envFrom({ ...siteAt(C.hour), rain: 0, snow: 3, T: -2, rh: 95 }) },
+    { name: 'No spin', why: 'The ball doesn’t turn at all.', here: e => e, launch: () => launchNow({ rpm: 0 }) },
+    { name: 'Strong backspin', why: '3000 rpm, which holds the ball up.', here: e => e, launch: () => launchNow({ rpm: 3000, tilt: 0 }) },
+    { name: 'Heavy topspin', why: '3000 rpm, which pulls the ball down.', here: e => e, launch: () => launchNow({ rpm: 3000, tilt: 180 }) },
+    { name: 'Sidespin to the right', why: '2000 rpm, like a curling free kick.', here: e => e, launch: () => launchNow({ rpm: 2000, tilt: 90 }) },
   ];
-  return out;
 }
 
 function renderWhatIfs() {
@@ -540,83 +518,96 @@ function renderWhatIfs() {
       parts.push(`${w(r.env.wx || 0)} instead of ${w(e.wx)}`);
     }
     if (Math.abs(r.s.drift) > 0.05) parts.push(`drifts ${fmtD(Math.abs(r.s.drift))} sideways`);
-    const res = Math.abs(r.d) < 0.005 ? 'lands in the same place' : `lands ${fmtD(Math.abs(r.d))} ${r.d > 0 ? 'farther' : 'shorter'}`;
-    const text = `${parts.length ? parts.join(', ') + ', so it ' : ''}${res}, peaks ${fmtD(r.s.apex.y)}, ${r.s.flightTime.toFixed(2)} s in the air.`;
-    return text[0].toUpperCase() + text.slice(1);
+    const text = `${parts.length ? parts.join(', ') + '. ' : ''}<span class="phoneonly">Peaks at ${fmtD(r.s.apex.y)}. </span>${r.s.flightTime.toFixed(2)} s in the air.`;
+    return text.replace(/^[a-z]/, ch => ch.toUpperCase());
   };
-  $('whatifs').innerHTML = `<table><thead><tr><th>Scenario</th><th>Air, kg/m³</th><th>Lands</th><th>Highest</th><th>Change</th></tr></thead><tbody>${rows.map((r, i) => `
+  $('whatifs').innerHTML = `<table><thead><tr><th>Throw</th><th>Air, kg/m³</th><th>Lands</th><th>Highest</th><th>Change</th></tr></thead><tbody>${rows.map((r, i) => `
     <tr data-i="${i}" class="${V.overlay && V.overlay.name === r.sc.name ? 'sel' : ''}">
       <td><button class="pick" aria-pressed="${!!(V.overlay && V.overlay.name === r.sc.name)}">${r.sc.name}</button><div class="why">${r.sc.why} ${why(r)}</div>${r.sc.alt != null ? `<button class="apply" data-apply="${i}">Use these conditions</button>` : ''}</td>
       <td class="n">${r.env.rho.toFixed(3)}</td><td class="n">${fmtD(r.s.range)}</td><td class="n">${fmtD(r.s.apex.y)}</td>
-      <td class="n ${r.d >= 0 ? 'up' : 'down'}">${signed(r.d, fmtD(Math.abs(r.d)))}</td></tr>`).join('')}</tbody></table>`;
+      <td class="n ${Math.abs(r.d) < 0.005 ? '' : r.d > 0 ? 'up' : 'down'}">${Math.abs(r.d) < 0.005 ? 'same' : signed(r.d, fmtD(Math.abs(r.d)))}</td></tr>`).join('')}</tbody></table>`;
 }
 
 // ---------- charts ----------
-function niceStep(span, n) {
-  const raw = span / n, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
-  return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * p;
-}
-
 function chartSeries() {
   const s = state.sim, f = DIST[V.distUnit][0], sp = spdU()[0], du = DIST[V.distUnit][1];
   const ov = V.overlay && V.overlay.sim;
   const C2 = {
-    path: { xl: `downrange (${du})`, yl: `height (${du})`, xy: p => [p.x * f, p.y * f] },
     height: { xl: 'time (s)', yl: `height (${du})`, xy: p => [p.t, p.y * f] },
     speed: { xl: 'time (s)', yl: `speed (${spdU()[1]})`, xy: p => [p.t, p.v * sp] },
     drag: { xl: 'time (s)', yl: 'force (N)', xy: p => [p.t, p.fd] },
-    top: { xl: `downrange (${du})`, yl: `sideways, + right (${du})`, xy: p => [p.x * f, p.z * f] },
+    top: { xl: `forward (${du})`, yl: `right is up (${du})`, xy: p => [p.x * f, p.z * f] },
   }[V.chart];
   const series = [], P = pal();
-  if (V.chart === 'path') series.push({ pts: state.vac.samples.map(C2.xy), color: P.muted, dash: [5, 5], width: 1.5, label: 'no air' });
-  if ((V.chart === 'path' || V.chart === 'top') && state.noSpin) series.push({ pts: state.noSpin.samples.map(C2.xy), color: P.spin, dash: [3, 3], width: 1.5, label: 'no spin' });
+  if (V.chart === 'top' && state.noSpin) series.push({ pts: state.noSpin.samples.map(C2.xy), color: P.spin, dash: [3, 3], width: 1.5, label: 'without spin' });
   if (ov) series.push({ pts: ov.samples.map(C2.xy), color: P.info, width: 2, label: V.overlay.name });
   series.push({ pts: s.samples.map(C2.xy), color: P.ball, width: 3.5, label: V.chart === 'drag' ? 'air drag' : 'this throw' });
   if (V.chart === 'drag') {
     if (s.samples.some(p => p.fm > 0)) series.push({ pts: s.samples.map(p => [p.t, p.fm]), color: P.spin, width: 2, label: 'spin (Magnus)' });
-    if (s.samples.some(p => p.fp > 0)) series.push({ pts: s.samples.map(p => [p.t, p.fp]), color: P.info, width: 2, dash: [4, 3], label: 'rain/snow' });
-    series.push({ pts: s.samples.map(p => [p.t, s.mass * state.env.g]), color: P.muted, width: 1, dash: [2, 4], label: 'weight' });
-  }
-  if (V.chart === 'path' && state.fit) {
-    const X = s.range, fp = [];
-    for (let i = 0; i <= 40; i++) { const x = s.downrange * i / 40; fp.push([x * f, state.fit.at(x) * f]); }
-    if (X > 0) series.push({ pts: fp, color: P.ink, dash: [1, 4], width: 1.5, label: 'fitted equation' });
+    if (s.samples.some(p => p.fp > 0)) series.push({ pts: s.samples.map(p => [p.t, p.fp]), color: P.info, width: 2, dash: [4, 3], label: 'rain and snow' });
+    series.push({ pts: s.samples.map(p => [p.t, s.mass * state.env.g]), color: P.muted, width: 1.5, dash: [2, 4], label: 'its weight' });
   }
   const markers = [];
   const a = C2.xy(s.apex), l = C2.xy(s.samples[s.samples.length - 1]);
-  markers.push({ x: a[0], y: a[1], color: P.go, label: 'highest' });
-  markers.push({ x: l[0], y: l[1], color: P.stop, label: 'lands' });
-  if (V.tSim != null) {
-    const st = stateAt(s, V.tSim);
-    const q = C2.xy(st);
-    markers.push({ x: q[0], y: q[1], color: P.info, label: `t` });
-  }
-  if (play.t != null) { const q = C2.xy(stateAt(s, play.t)); markers.push({ x: q[0], y: q[1], color: P.ball, label: 'ball', r: 9 }); }
+  markers.push({ x: a[0], y: a[1], color: P.go });
+  markers.push({ x: l[0], y: l[1], color: P.stop });
+  if (V.tSim != null) { const q = C2.xy(stateAt(s, V.tSim)); markers.push({ x: q[0], y: q[1], color: P.info }); }
+  if (play.t != null) { const q = C2.xy(stateAt(s, play.t)); markers.push({ x: q[0], y: q[1], color: P.ball, r: 9 }); }
   return { ...C2, series, markers };
 }
 
+function legend(items) {
+  $('chartLegend').innerHTML = items.map(s => `<span><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M1 4h22" stroke="${s.color}" stroke-width="${Math.min(4, s.width)}" stroke-dasharray="${(s.dash || []).join(' ')}"/></svg>${s.label}</span>`).join('');
+}
+
 function drawChart() {
-  const cv = $('simChart');
+  const cv = $('simChart'), ground = V.chart === 'path';
+  $('sceneBox').classList.toggle('plot', !ground);
   if (!cv.clientWidth || !state.sim) return;
-  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = w > 560 ? 360 : 250, P = pal();
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, small = w < 640;
+  const h = ground ? (small ? 215 : Math.max(330, Math.min(440, window.innerHeight * 0.44))) : small ? 260 : 380;
   cv.width = w * dpr; cv.height = h * dpr; cv.style.height = h + 'px';
   const g = cv.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const cfg = chartSeries();
+  if (ground) drawGround(cv, g, w, h); else drawPlot(cv, g, w, h);
+}
+
+function drawGround(cv, g, w, h) {
+  const s = state.sim, [f, u] = DIST[V.distUnit], P = pal();
+  const lines = [{ pts: state.vac.samples, color: 'ink', dash: [2, 7], width: 2, loose: true, label: 'with no air' }];
+  if (state.noSpin) lines.push({ pts: state.noSpin.samples, color: '#7a3f9a', night: '#dcb4f2', dash: [9, 6], width: 2.5, label: 'without spin' });
+  if (V.overlay) lines.push({ pts: V.overlay.sim.samples, color: '#1d5fae', night: '#8fc0f5', width: 3.5, label: V.overlay.name });
+  let ball = null;
+  if (play.t != null && play.t < s.flightTime) {
+    const a = stateAt(s, play.t), b = stateAt(s, Math.min(s.flightTime, play.t + 0.02)), rpm = spinNow().rpm;
+    ball = { ...a, dir: -Math.atan2(b.y - a.y, b.x - a.x), turn: play.t * rpm / 60 * 2 * Math.PI * (SPIN_TILT[L.spin.type] === 180 ? 1 : -1) };
+  }
+  cv._scene = drawScene(g, w, h, {
+    main: s.samples, apex: s.apex, lines, env: state.env, alt: C.alt, hour: C.hour, obj: L.obj, h0: L.h0, v0: L.v0, angle: L.angle,
+    unit: [f, u], ball, playing: play.on || ball, aiming: V.aiming, cursor: V.cursor && V.cursor.p, mark: V.tSim != null ? stateAt(s, V.tSim) : null,
+    landText: fmtD(s.range), apexText: `${fmtD(s.apex.y)} up`, aimText: `${fmtS(L.v0)} at ${+L.angle.toFixed(1)}°`, redraw: drawChart,
+  });
+  cv._fromX = px => cv._scene.fromX(px) * f;
+  legend([{ color: BALLS[L.obj].line === '#ffffff' ? P.muted : BALLS[L.obj].line, width: 4, label: 'this throw' }, ...lines.map(l => ({ ...l, color: l.color === 'ink' ? P.ink : l.color, dash: l.dash && l.dash[0] < 3 ? [2, 4] : l.dash }))]);
+}
+
+function drawPlot(cv, g, w, h) {
+  const P = pal(), cfg = chartSeries();
   const xs = cfg.series.flatMap(s => s.pts.map(p => p[0])), ys = cfg.series.flatMap(s => s.pts.map(p => p[1]));
   const x0 = Math.min(0, ...xs), x1 = Math.max(...xs) || 1, y0 = Math.min(0, ...ys), y1 = (Math.max(...ys) || 1) * 1.08;
-  const Lm = 44, Rm = 12, T = 28, B = 44;
+  const Lm = 50, Rm = 12, T = 34, B = 48;
   const X = x => Lm + (x - x0) / (x1 - x0 || 1) * (w - Lm - Rm), Y = y => h - B - (y - y0) / (y1 - y0 || 1) * (h - T - B);
-  g.font = font(13); g.lineWidth = 1;
   const sx = niceStep(x1 - x0, w > 560 ? 8 : 5), sy = niceStep(y1 - y0, 4);
-  g.strokeStyle = P.line; g.fillStyle = P.muted; g.textBaseline = 'middle';
-  for (let v = Math.ceil(y0 / sy) * sy; v <= y1; v += sy) { g.beginPath(); g.moveTo(Lm, Y(v)); g.lineTo(w - Rm, Y(v)); g.stroke(); g.textAlign = 'right'; g.fillText(+v.toFixed(6), Lm - 6, Y(v)); }
+  // Ground-style bands instead of grid lines.
+  g.fillStyle = P.wash;
+  for (let i = Math.floor(y0 / sy); i * sy < y1; i++) if (((i % 2) + 2) % 2 === 0) { const a = Y(Math.min(y1, (i + 1) * sy)), b = Y(Math.max(y0, i * sy)); g.fillRect(Lm, a, w - Lm - Rm, b - a); }
+  g.font = font(14); g.fillStyle = P.muted; g.textBaseline = 'middle'; g.textAlign = 'right';
+  for (let v = Math.ceil(y0 / sy) * sy; v <= y1; v += sy) g.fillText(+v.toFixed(6), Lm - 8, Y(v));
   g.textBaseline = 'top'; g.textAlign = 'center';
-  for (let v = Math.ceil(x0 / sx) * sx; v <= x1; v += sx) { g.fillText(+v.toFixed(6), X(v), h - B + 6); }
-  g.textAlign = 'left'; g.textBaseline = 'alphabetic';
-  g.fillText(cfg.yl, 2, 14);
-  g.textAlign = 'right'; g.fillText(cfg.xl, w - Rm, h - 4); g.textAlign = 'left';
-  $('chartLegend').innerHTML = cfg.series.map(s => `<span><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M1 4h22" stroke="${s.color}" stroke-width="${Math.min(3, s.width)}" stroke-dasharray="${(s.dash || []).join(' ')}"/></svg>${s.label}</span>`).join('');
+  for (let v = Math.ceil(x0 / sx) * sx; v <= x1; v += sx) g.fillText(+v.toFixed(6), X(v), h - B + 7);
+  g.fillStyle = P.ink; g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.fillText(cfg.yl, 0, 18);
+  g.textAlign = 'right'; g.fillText(cfg.xl, w - Rm, h - 6); g.textAlign = 'left';
+  legend(cfg.series);
   for (const s of cfg.series) {
     g.strokeStyle = s.color; g.lineWidth = s.width; g.setLineDash(s.dash || []);
     g.beginPath(); s.pts.forEach((p, i) => i ? g.lineTo(X(p[0]), Y(p[1])) : g.moveTo(X(p[0]), Y(p[1]))); g.stroke();
@@ -624,31 +615,58 @@ function drawChart() {
   g.setLineDash([]);
   for (const m of cfg.markers) {
     g.fillStyle = m.color; g.beginPath(); g.arc(X(m.x), Y(m.y), m.r || 5, 0, Math.PI * 2); g.fill();
-    g.strokeStyle = P.ground; g.lineWidth = 2; g.stroke();
+    g.strokeStyle = P.page; g.lineWidth = 2; g.stroke();
   }
   if (V.cursor) {
-    const c = V.cursor, cx = X(c.cx), cy = Y(c.cy);
-    g.strokeStyle = P.muted; g.lineWidth = 1; g.setLineDash([3, 3]);
-    g.beginPath(); g.moveTo(cx, T); g.lineTo(cx, h - B); g.moveTo(Lm, cy); g.lineTo(w - Rm, cy); g.stroke(); g.setLineDash([]);
-    g.fillStyle = P.ink; g.beginPath(); g.arc(cx, cy, 4, 0, Math.PI * 2); g.fill();
+    const cx = X(V.cursor.cx), cy = Y(V.cursor.cy);
+    g.strokeStyle = P.ink; g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(cx, T); g.lineTo(cx, h - B); g.stroke();
+    g.fillStyle = P.ink; g.beginPath(); g.arc(cx, cy, 5, 0, Math.PI * 2); g.fill();
   }
   cv._fromX = px => x0 + (px - Lm) / (w - Lm - Rm) * (x1 - x0);
 }
 
 function chartCursor(e) {
   const cv = $('simChart');
-  if (!cv._fromX || !state.sim) return;
+  if (!cv._fromX || !state.sim || play.on) return; // the replay owns the readout while it runs
   const r = cv.getBoundingClientRect(), xv = cv._fromX(e.clientX - r.left);
   const S = state.sim.samples, f = DIST[V.distUnit][0];
   const key = V.chart === 'path' || V.chart === 'top' ? p => p.x * f : p => p.t;
   let best = S[0];
   for (const p of S) if (Math.abs(key(p) - xv) < Math.abs(key(best) - xv)) best = p;
-  const xy = { path: [best.x * f, best.y * f], height: [best.t, best.y * f], speed: [best.t, best.v * spdU()[0]], drag: [best.t, best.fd], top: [best.x * f, best.z * f] }[V.chart];
-  if (play.on) return; // the replay owns the readout while it runs
-  V.cursor = { cx: xy[0], cy: xy[1] };
-  const extra = (best.fm > 0 ? ` · spin ${best.fm.toFixed(2)} N` : '') + (best.fp > 0 ? ` · rain ${best.fp.toFixed(3)} N` : '') + (Math.abs(best.z) > 0.005 ? ` · ${fmtD(Math.abs(best.z))} ${best.z > 0 ? 'right' : 'left'}` : '');
-  $('chartReadout').textContent = `t = ${best.t.toFixed(3)} s · ${fmtD(best.x)} downrange · height ${fmtD(best.y)} · ${fmtS(best.v)} · drag ${best.fd.toFixed(2)} N${extra} · travelled ${fmtD(best.path)}`;
+  const xy = { path: [0, 0], height: [best.t, best.y * f], speed: [best.t, best.v * spdU()[0]], drag: [best.t, best.fd], top: [best.x * f, best.z * f] }[V.chart];
+  V.cursor = { cx: xy[0], cy: xy[1], p: best };
+  const extra = (best.fm > 0 ? `, spin ${best.fm.toFixed(2)} N` : '') + (best.fp > 0 ? `, rain ${best.fp.toFixed(3)} N` : '');
+  const side = Math.abs(best.z) > 0.005 ? `, ${fmtD(Math.abs(best.z))} to the ${best.z > 0 ? 'right' : 'left'}` : '';
+  $('chartReadout').textContent = `At ${best.t.toFixed(3)} s it is ${fmtD(best.y)} up and ${fmtD(best.x)} out${side}, going ${fmtS(best.v)}. Drag ${best.fd.toFixed(2)} N${extra}. Travelled ${fmtD(best.path)}.`;
   drawChart();
+}
+
+// Drag the yellow handle on the ground to set the angle and speed together.
+function wireAim() {
+  const cv = $('simChart');
+  const at = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const near = ([x, y], reach) => { const s = V.chart === 'path' && !play.on && cv._scene; return s && Math.hypot(x - s.tip[0], y - s.tip[1]) < reach; };
+  const aim = ([x, y]) => {
+    const { hand, cap } = cv._scene, dx = x - hand[0], dy = hand[1] - y, f = spdU()[0];
+    L.angle = Math.max(-30, Math.min(90, Math.round(Math.atan2(dy, dx) * 360 / Math.PI) / 2));
+    setSpeed(Math.round(armSpeed(Math.hypot(dx, dy), cap) * f) / f);
+  };
+  cv.addEventListener('pointerdown', e => {
+    if (!near(at(e), e.pointerType === 'mouse' ? 20 : 34)) { chartCursor(e); return; }
+    V.aiming = true; V.cursor = null; play.t = null; cv.setPointerCapture(e.pointerId);
+  });
+  cv.addEventListener('pointermove', e => {
+    if (V.aiming) { aim(at(e)); return; }
+    const over = e.pointerType === 'mouse' && near(at(e), 20);
+    cv.style.cursor = over ? 'grab' : '';
+    if (over) { if (V.cursor) { V.cursor = null; drawChart(); } } else chartCursor(e);
+  });
+  const stop = () => { if (V.aiming) { V.aiming = false; drawChart(); } };
+  for (const ev of ['pointerup', 'pointercancel']) cv.addEventListener(ev, stop);
+  cv.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && V.cursor && !V.aiming) { V.cursor = null; drawChart(); } });
+  // Without this a finger on the handle would scroll the page instead.
+  cv.addEventListener('touchstart', e => { const t = e.touches[0]; if (near(at(t), 34)) e.preventDefault(); }, { passive: false });
 }
 
 // ---------- height at time t ----------
@@ -691,7 +709,7 @@ function answerT() {
     if (st.phase === 'landed') {
       lines.push(`At t = ${t.toFixed(2)} s${since} it has already landed. It touched down at <b>${state.sim.flightTime.toFixed(3)} s</b> after release, <b>${fmtD(state.sim.range)}</b> away. Height now: <b>0</b> (on the ground).`);
     } else {
-      lines.push(`At t = ${t.toFixed(2)} s${since}: <b>${fmtD(st.y)}</b> above the ground, ${fmtD(st.x)} downrange${Math.abs(st.z) > 0.005 ? `, ${fmtD(Math.abs(st.z))} to the ${st.z > 0 ? 'right' : 'left'}` : ''}, moving at <b>${fmtS(st.v)}</b>, ${st.phase}. It has travelled ${fmtD(st.path)} through the air.`);
+      lines.push(`At t = ${t.toFixed(2)} s${since}: <b>${fmtD(st.y)}</b> above the ground, ${fmtD(st.x)} out${Math.abs(st.z) > 0.005 ? `, ${fmtD(Math.abs(st.z))} to the ${st.z > 0 ? 'right' : 'left'}` : ''}, moving at <b>${fmtS(st.v)}</b>, ${st.phase}. It has travelled ${fmtD(st.path)} through the air.`);
     }
   }
   // Measured height from the tracked video, when the clip is calibrated.
@@ -733,7 +751,7 @@ function setSpeed(mps, note = '') {
 export function simFromVideo() {
   const res = api.getTracked();
   if (!res) { speedNote('No tracked throw yet. Track a clip under Measure first.'); return; }
-  if (res.units !== 'm') { speedNote('The clip has no scale yet. Draw a line on the Scale tab so its speed is in real units.'); return; }
+  if (res.units !== 'm') { speedNote('The clip has no scale yet. Draw a line under Scale so its speed is in real units.'); return; }
   if (L.src === 'custom') L.custom = Object.fromEntries(CUSTOM_KEYS.map(k => [k, L[k]]));
   L.src = 'video';
   state.tracked = res;
@@ -787,7 +805,7 @@ function showReplay() {
   const p = stateAt(state.sim, play.t), end = play.t >= state.sim.flightTime;
   $('chartReadout').textContent = end
     ? `${play.t.toFixed(2)} s: landed ${fmtD(state.sim.range)} away at ${fmtS(state.sim.landSpeed)}`
-    : `${play.t.toFixed(2)} s: ${fmtD(p.y)} high, ${fmtD(p.x)} downrange, ${fmtS(p.v)}`;
+    : `${play.t.toFixed(2)} s: ${fmtD(p.y)} high, ${fmtD(p.x)} out, ${fmtS(p.v)}`;
   syncReplay();
   drawChart();
 }
@@ -820,6 +838,9 @@ export function initSim(hooks) {
   load();
   if (!localStorage.getItem('throwTrackerSim')) setObject(api.getPreset());
   $('simObjSel').innerHTML = Object.keys(OBJECTS).map(k => `<option value="${k}">${OBJ_NAMES[k]}</option>`).join('');
+
+  buildRack($('simRack'), $('simObjSel'));
+  wireAim();
 
   $('placeForm').addEventListener('submit', e => { e.preventDefault(); const q = $('placeInput').value.trim(); if (q) searchPlace(q); });
   $('btnMyLoc').addEventListener('click', useMyLocation);
@@ -879,8 +900,6 @@ export function initSim(hooks) {
     $('chartSel').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
     drawChart();
   });
-  $('simChart').addEventListener('pointermove', chartCursor);
-  $('simChart').addEventListener('pointerdown', chartCursor);
 
   $('btnTQuery').addEventListener('click', answerT);
   $('tQuery').addEventListener('keydown', e => { if (e.key === 'Enter') answerT(); });
@@ -891,7 +910,7 @@ export function initSim(hooks) {
     if (ap) {
       const sc = rows[+ap.dataset.apply].sc;
       Object.assign(C, { name: sc.name, lat: sc.lat, lon: null, siteElev: sc.alt, alt: sc.alt, live: false, hourly: null, current: null, T: sc.T, rh: sc.rh, p: stdPressure(sc.alt), wind: 0, rain: 0, snow: 0, refHour: C.hour });
-      $('placeState').textContent = `${sc.name} · typical conditions`;
+      $('placeState').textContent = `${sc.name}, typical conditions`;
       V.overlay = null;
       schedule();
       return;
@@ -914,7 +933,7 @@ export function initSim(hooks) {
 
   document.querySelectorAll('#unitSeg button').forEach(b => b.addEventListener('click', () => setTimeout(() => { syncInputs(); syncSpeed(); schedule(); })));
   window.addEventListener('resize', () => { drawGauge(); drawChart(); });
-  if (!C.live) $('placeState').textContent = `${C.name} · ${C.lon == null && C.name === 'Standard sea level' ? 'search a place for live weather' : 'saved conditions'}`;
+  if (!C.live) $('placeState').textContent = C.lon == null && C.name === 'Standard sea level' ? 'Set to standard sea-level air. Search for a place to get its weather right now.' : `${C.name}, as you left it`;
   onThemeChange(() => { drawGauge(); drawChart(); });
   run();
 }

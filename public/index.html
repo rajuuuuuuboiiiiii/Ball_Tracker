@@ -3,19 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#eef2ec" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0f1a14" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#121a2b" media="(prefers-color-scheme: dark)">
   <title>Throw Tracker</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="preload" href="fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/libre-franklin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/besley.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="top">
-    <div class="brand">
-      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M2 27C6 13 13 7 20 8.2l-.8 3.9C14.4 11.300 9.200 16 5.900 28z"/><circle cx="24.500" cy="12" r="5.500"/></svg>
-      <span>Throw Tracker</span>
-    </div>
+  <header class="top wrap">
+    <span class="brand">Throw Tracker</span>
     <nav class="mode" id="modeNav" aria-label="Main">
       <button data-mode="measure" class="on" aria-current="page">Measure</button>
       <button data-mode="sim">Simulate</button>
@@ -25,17 +23,17 @@
     </div>
   </header>
 
-  <main id="measure" class="measure">
+  <main id="measure" class="measure wrap">
     <div class="viewer">
-      <div id="secureWarn" class="note warn" hidden></div>
+      <div id="secureWarn" class="note" hidden></div>
       <section class="sources" aria-label="Get a clip">
-        <label class="src"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 15v5h16v-5"/></svg>Upload<input id="fileInput" type="file" accept="video/*" class="vh"></label>
-        <button id="btnCamera" class="src"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h3l2-2h6l2 2h3v12H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Camera</button>
-        <button id="btnLink" class="src"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.700 0l3-3a4 4 0 0 0-5.700-5.700l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3a4 4 0 0 0 5.700 5.700l1-1"/></svg>Link</button>
-        <button id="btnDemo" class="src"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m10 9 5 3-5 3z"/></svg>Demo</button>
+        <label class="src primary">Open a video<input id="fileInput" type="file" accept="video/*" class="vh"></label>
+        <button id="btnCamera">Use the camera</button>
+        <button id="btnLink">Paste a link</button>
+        <button id="btnDemo" class="textbtn">Try the demo clip</button>
       </section>
       <form id="linkForm" class="linkrow" hidden>
-        <input id="linkInput" type="url" aria-label="Video link" placeholder="Paste a video link" required>
+        <input id="linkInput" type="url" aria-label="Video link" placeholder="https://" required>
         <button class="primary">Load video</button>
       </form>
 
@@ -47,9 +45,20 @@
           <div id="hud" hidden><div id="hudSpeed">--</div><div id="hudSub"></div></div>
           <div id="progress" hidden><div class="bar"><i></i></div><span id="progressText"></span><button id="btnCancel">Cancel</button></div>
           <div id="empty">
-            <svg class="flight" viewBox="0 0 400 130" aria-hidden="true"><path d="M20 98C110 20 250 6 372 116"/><circle cx="196" cy="36.500" r="8"/><path class="ground" d="M8 122h384"/></svg>
-            <p class="lead">Add a clip of a throw</p>
-            <p>Film from the side and keep the phone still. A higher frame rate gives a more accurate speed.</p>
+            <!-- How to film it: a phone on a tripod, side-on, with the whole throw in its screen. -->
+            <svg viewBox="0 0 800 450" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+              <path fill="#5aa6de" d="M0 0h800v110H0z"/><path fill="#7cbce8" d="M0 110h800v80H0z"/><path fill="#a0d0f0" d="M0 190h800v60H0z"/><path fill="#c8e5f7" d="M0 250h800v50H0z"/>
+              <path fill="#5c9a5c" d="M0 300v-14c16-14 34-10 44 0 12-18 40-16 52 0 14-10 30-8 40 2 16-20 46-14 56 0 20-12 38-10 50 2 14-16 40-16 56-2 12-12 34-10 46 0 16-18 44-14 58 0 12-10 32-8 42 2 16-20 46-14 58-2 18-10 36-8 48 2 14-18 42-14 54 0 14-10 30-8 42 0 14-16 40-14 52 0 16-12 36-10 48 0 14-12 34-10 54 2v10z"/>
+              <path fill="#5b9e41" d="M0 300h800v150H0z"/>
+              <path fill="#4f9038" d="M100 300h80L78 450H-60zM260 300h80l-38 150H190zM420 300h80l68 150H438zM580 300h80l190 150H700zM740 300h60v40z"/>
+              <path d="M60 330h690" stroke="#fff" stroke-width="3" opacity=".6"/>
+              <path d="M128 262C240 120 470 96 690 328" fill="none" stroke="#fff" stroke-width="9"/><path d="M128 262C240 120 470 96 690 328" fill="none" stroke="#b3202c" stroke-width="5"/>
+              <g fill="none" stroke="#14213d" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><path d="m90 328 12-34 14 16 4 18M106 272l22-10M106 272l16 16"/><path stroke="#ffd23f" stroke-width="12" d="m102 294 4-22"/></g><circle cx="108" cy="257" r="8" fill="#14213d"/>
+              <circle cx="386" cy="157" r="11" fill="#a81c29"/>
+              <g><path d="m420 384-34 66M430 384v66M440 384l34 66" stroke="#14213d" stroke-width="8" stroke-linecap="round"/><rect x="318" y="262" width="224" height="124" rx="13" fill="#14213d"/><path fill="#7cbce8" d="M330 272h200v62H330z"/><path fill="#5b9e41" d="M330 334h200v42H330z"/><path d="M356 326c40-52 100-58 148 18" fill="none" stroke="#fff" stroke-width="5"/><path d="M356 326c40-52 100-58 148 18" fill="none" stroke="#b3202c" stroke-width="3"/><circle cx="430" cy="293" r="5" fill="#a81c29"/><path d="m346 346 4-14 5 14M350 332v-10" stroke="#14213d" stroke-width="4" fill="none" stroke-linecap="round"/><circle cx="350" cy="317" r="3.500" fill="#14213d"/></g>
+            </svg>
+            <div class="howto"><p class="lead">Film from the side, with the whole throw in frame.</p>
+            <p>Prop the phone up so it can’t move. Slow motion (120 or 240 fps) gives the best speed reading.</p></div>
           </div>
         </div>
         <div id="transport" class="transport" hidden>
@@ -70,100 +79,94 @@
           <button id="btnRecord">Record clip</button>
           <button id="btnFlip">Switch camera</button>
         </div>
-        <div class="toggles">
-          <label class="check"><input id="autoChk" type="checkbox"> Track new clips automatically</label>
-          <label class="check"><input id="stabChk" type="checkbox"> Cancel camera shake</label>
-          <label class="check"><input id="isoChk" type="checkbox"> Show what the tracker sees</label>
-        </div>
       </section>
 
-      <div id="phoneCard" class="phone" hidden>
-        <div id="qr"></div>
-        <div>
-          <b>Open on your phone</b>
-          <p>Join the same Wi-Fi, scan the code, then accept the certificate warning.</p>
-          <div id="phoneLinks"></div>
-        </div>
+      <div class="rack" id="presetRack" role="group" aria-label="What was thrown"></div>
+
+      <div class="toggles">
+        <label class="check"><input id="autoChk" type="checkbox"> Track new clips automatically</label>
+        <label class="check"><input id="stabChk" type="checkbox"> Cancel camera shake</label>
+        <label class="check"><input id="isoChk" type="checkbox"> Show what the tracker sees</label>
       </div>
     </div>
 
     <div class="side">
       <nav class="tabs" id="tabs" aria-label="Measuring steps">
-        <button data-tab="setup" class="on">Object</button>
+        <button data-tab="setup" class="on">Clip</button>
         <button data-tab="calib">Scale</button>
         <button data-tab="track">Track</button>
         <button data-tab="results">Results</button>
       </nav>
 
       <section class="panel" data-panel="setup">
-        <label class="field">What was thrown
-          <select id="presetSel"></select>
+        <select id="presetSel" hidden></select>
+        <label class="field">Width of the ball (cm)<input id="diamInput" type="number" step="0.1" min="0"></label>
+        <label class="field">Clip frame rate (fps)
+          <input id="fpsInput" type="number" step="1" min="1" value="30">
+          <small id="fpsHint">Read from the clip when it loads.</small>
         </label>
-        <div class="grid2">
-          <label class="field">Width of the object (cm)<input id="diamInput" type="number" step="0.1" min="0"></label>
-          <label class="field">Clip frame rate (fps)
-            <input id="fpsInput" type="number" step="1" min="1" value="30">
-            <small id="fpsHint">Used for frame stepping.</small>
-          </label>
-        </div>
         <label class="field">Slow-motion factor
           <input id="slowInput" type="number" step="0.5" min="1" value="1">
-          <small>If it was recorded at 240 fps and plays at 30 fps, enter 8.</small>
+          <small>Filmed at 240 fps but plays at 30? Enter 8.</small>
         </label>
-        <label class="check"><input id="ballisticChk" type="checkbox"> It falls in a normal gravity arc</label>
+        <label class="check"><input id="ballisticChk" type="checkbox"> It falls the way a ball does (untick for a frisbee)</label>
         <details>
-          <summary>Detection settings</summary>
-          <label class="field">Motion sensitivity <span id="threshVal" class="num"></span>
+          <summary>If the ball is hard to see</summary>
+          <label class="field slide">Motion sensitivity <span id="threshVal" class="num"></span>
             <input id="threshInput" type="range" min="10" max="70" step="1">
-            <small>Lower finds faint or far objects. Raise it if grass or shadows get tracked.</small>
+            <small>Lower finds faint or distant balls. Raise it if grass or shadows get tracked.</small>
           </label>
-          <label class="field">Largest object, as a share of the frame <span id="maxSizeVal" class="num"></span>
+          <label class="field slide">Largest ball, as a share of the frame <span id="maxSizeVal" class="num"></span>
             <input id="maxSizeInput" type="range" min="0.2" max="8" step="0.1">
           </label>
-          <label class="field">Detection resolution
-            <select id="resSel"><option value="360">360 px, fast</option><option value="480">480 px</option><option value="720">720 px, for small or far objects</option></select>
+          <label class="field">Detail
+            <select id="resSel"><option value="360">Fast (360 px)</option><option value="480">Normal (480 px)</option><option value="720">Small or distant ball (720 px)</option></select>
           </label>
         </details>
+        <div id="phoneCard" class="phone" hidden>
+          <div id="qr"></div>
+          <div>
+            <b>Open this on your phone</b>
+            <p>Same Wi-Fi. Your browser will warn about the certificate; choose to continue.</p>
+            <div id="phoneLinks"></div>
+          </div>
+        </div>
       </section>
 
       <section class="panel" data-panel="calib" hidden>
-        <h2>Scale <span class="state" id="scaleState"></span></h2>
-        <p>Draw a line over something with a known length, at the same distance from the camera as the throw.</p>
-        <div class="row">
-          <label class="field grow">Real length
-            <span class="inrow"><input id="scaleLen" type="number" step="0.01" min="0" value="20.12"><select id="lenUnit" aria-label="Length unit"><option value="m">m</option><option value="ft">ft</option><option value="yd">yd</option></select></span>
-          </label>
-          <button id="btnScale" class="primary">Draw line</button>
-        </div>
+        <h2>How big things are <span class="state" id="scaleState"></span></h2>
+        <p>Draw a line along something you know the length of. It should be as far from the camera as the throw was.</p>
+        <label class="field">Its real length
+          <span class="inrow"><input id="scaleLen" type="number" step="0.01" min="0" value="20.12"><select id="lenUnit" aria-label="Length unit"><option value="m">m</option><option value="ft">ft</option><option value="yd">yd</option></select></span>
+        </label>
         <div class="chips" id="lenChips"></div>
+        <button id="btnScale" class="primary">Draw the line</button>
 
-        <h2>Field and zones <span class="state" id="fieldState"></span></h2>
-        <p>Tap the 4 corners of a flat rectangle on the ground: far left, far right, near right, near left. Without it, zones are a grid over the frame.</p>
-        <div class="grid2">
-          <label class="field">Width across (m)<input id="fieldW" type="number" step="0.01" min="0" placeholder="Optional"></label>
-          <label class="field">Length away (m)<input id="fieldL" type="number" step="0.01" min="0" placeholder="Optional"></label>
-          <label class="field">Zone columns<input id="zoneCols" type="number" min="1" max="12" value="3"></label>
-          <label class="field">Zone rows<input id="zoneRows" type="number" min="1" max="12" value="3"></label>
-        </div>
+        <h2>Where the ground is <span class="state" id="fieldState"></span></h2>
+        <p>Tap the four corners of a rectangle on the ground: far left, far right, near right, near left. If you skip this, zones are a grid over the picture.</p>
+        <label class="field">Its width across (m)<input id="fieldW" type="number" step="0.01" min="0" placeholder="optional"></label>
+        <label class="field">Its length away from you (m)<input id="fieldL" type="number" step="0.01" min="0" placeholder="optional"></label>
+        <label class="field">Zones across<input id="zoneCols" type="number" min="1" max="12" value="3"></label>
+        <label class="field">Zones deep<input id="zoneRows" type="number" min="1" max="12" value="3"></label>
         <div class="row">
-          <button id="btnField" class="primary">Mark 4 corners</button>
-          <button id="btnClearCal">Clear scale and field</button>
+          <button id="btnField" class="primary">Mark the corners</button>
+          <button id="btnClearCal">Clear both</button>
         </div>
-        <p><small>Drag any handle on the video to adjust it.</small></p>
+        <small>You can drag any handle on the video afterwards.</small>
       </section>
 
       <section class="panel" data-panel="track" hidden>
         <div id="fileTrack">
           <button id="btnAnalyze" class="primary big">Track the ball</button>
-          <p>Checks every frame, cancels camera shake and ignores watermarks, tickers, clocks and crowds.</p>
+          <p>Every frame is checked. Camera shake is cancelled, and watermarks, tickers, clocks and crowds are ignored.</p>
 
-          <h2>If it picks the wrong thing</h2>
-          <div class="fix"><div><b>Point at the ball</b><span id="seedState" class="state"></span><p>Pause where you can see it, then tap it.</p></div><button id="btnSeed">Tap the ball</button></div>
-          <div class="fix"><div><b>Trim to the throw</b><span id="trimState" class="state num"></span><p>Uses the current position in the clip.</p></div><div class="pair"><button id="btnTrimA">Start here</button><button id="btnTrimB">End here</button></div></div>
-          <div class="fix"><div><b>Ignore an area</b><span id="ignoreState" class="state"></span><p>For anything moving that isn’t the ball.</p></div><div class="pair"><button id="btnIgnore">Mark area</button><button id="btnClearIgnore">Clear areas</button></div></div>
+          <h2>If it follows the wrong thing</h2>
+          <div class="fix"><p>Pause where you can see the ball, then point it out. <span id="seedState" class="state"></span></p><button id="btnSeed">Tap the ball</button></div>
+          <div class="fix"><p>Cut the clip down to the throw. <span id="trimState" class="state num"></span></p><div class="pair"><button id="btnTrimA">Start here</button><button id="btnTrimB">End here</button></div></div>
+          <div class="fix"><p>Hide something else that moves. <span id="ignoreState" class="state"></span></p><div class="pair"><button id="btnIgnore">Mark an area</button><button id="btnClearIgnore">Clear</button></div></div>
           <details id="manualBox">
             <summary>Track it by hand</summary>
-            <p>Tap the ball on each frame. Every tap moves one frame forward.</p>
+            <p>Tap the ball in each frame. The clip moves on one frame per tap.</p>
             <div class="row">
               <button id="btnManual">Start tapping</button>
               <button id="btnUndo">Undo tap</button>
@@ -173,29 +176,27 @@
           </details>
         </div>
         <div id="liveTrack" hidden>
-          <p>Live radar measures each throw that crosses the frame. Set the scale first to get real speeds. A recorded clip is more accurate.</p>
+          <p>Live radar measures each throw that crosses the picture. Set the scale first to get real speeds. A recorded clip is more accurate.</p>
         </div>
       </section>
 
       <section class="panel" data-panel="results" hidden>
-        <p id="noResult">No throw measured yet. Load a clip, or press Track the ball.</p>
+        <p id="noResult">No throw measured yet. Open a clip, then press Track the ball.</p>
         <div id="result" hidden>
           <div class="trackNav" id="trackNav"><button id="btnTrackPrev" class="icon" aria-label="Previous object"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5v14L7 12z"/></svg></button><span id="trackLabel"></span><button id="btnTrackNext" class="icon" aria-label="Next object"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l9-7z"/></svg></button></div>
-          <div class="hero">
-            <div class="value" id="rRelease">--</div>
-            <div>at release. <span id="rScaleNote"></span></div>
-          </div>
-          <h2>Speed over time</h2>
-          <canvas id="chart" height="170" role="img" aria-label="Speed of the ball over the flight"></canvas>
+          <p class="verdict">Released at <span id="rRelease">--</span></p>
+          <p id="rScaleNote" class="hint"></p>
           <div class="stats" id="stats"></div>
+          <h2>Speed during the flight</h2>
+          <canvas id="chart" height="170" role="img" aria-label="Speed of the ball over the flight"></canvas>
           <div id="mapBox" hidden>
-            <h2>Field from above</h2>
+            <h2>Where it started and landed</h2>
             <canvas id="minimap" height="240" role="img" aria-label="Start, landing and end zones on the field"></canvas>
           </div>
           <div class="row">
-            <button id="btnToSim">Simulate this throw</button>
-            <button id="btnCsv">Export CSV</button>
-            <button id="btnJson">Export JSON</button>
+            <button id="btnToSim" class="primary">Simulate this throw</button>
+            <button id="btnCsv">Save as CSV</button>
+            <button id="btnJson">Save as JSON</button>
           </div>
           <ul id="warnings" class="warnings"></ul>
         </div>
@@ -208,26 +209,11 @@
   </main>
 
   <main id="simulate" class="panel sim" data-panel="sim" hidden>
-    <div class="simtop">
-      <section class="flightview" aria-label="Flight">
-        <div class="finals">
-          <div class="final lead"><div class="v" id="fRange">--</div><div class="k">from hand to landing</div></div>
-          <div class="final"><div class="v" id="fApex">--</div><div class="k">highest point</div></div>
-          <div class="final"><div class="v" id="fPath">--</div><div class="k">travelled through the air</div></div>
-        </div>
+    <section class="play">
+      <div id="sceneBox" class="scene"><canvas id="simChart" role="img" aria-label="The simulated throw"></canvas></div>
 
-        <div class="charttools">
-          <div class="seg chartseg" id="chartSel" role="group" aria-label="Graph">
-          <button data-c="path" class="on">Path</button><button data-c="height">Height</button><button data-c="speed">Speed</button><button data-c="drag">Forces</button><button data-c="top">From above</button>
-        </div>
-          <label class="unitpick">Distances in
-            <select id="distUnit"><option value="m">metres</option><option value="ft">feet</option><option value="yd">yards</option><option value="cm">centimetres</option><option value="in">inches</option><option value="km">kilometres</option><option value="mi">miles</option><option value="pitch">cricket pitches (20.12 m)</option><option value="field">football fields (100 yd)</option></select>
-          </label>
-        </div>
-        <canvas id="simChart" height="320" role="img" aria-label="Graph of the simulated flight"></canvas>
-        <div id="chartLegend" class="legend"></div>
-
-        <div class="replay">
+      <div class="wrap">
+        <div class="dock">
           <button id="btnSimPlay" class="icon play" aria-label="Play the flight"><svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.500v15l12-7.500z"/></svg><svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg></button>
           <input id="simScrub" type="range" min="0" max="1000" value="0" step="1" aria-label="Position in the flight">
           <div class="replayspeed">
@@ -236,131 +222,146 @@
             <span class="suffix"><input id="simRate" type="number" min="0.01" max="50" step="any" inputmode="decimal"><span>×</span></span>
           </div>
         </div>
-        <p id="chartReadout" class="readout num">Play the flight, or touch the graph to read it.</p>
-      </section>
+        <div class="views">
+          <div class="seg" id="chartSel" role="group" aria-label="View">
+            <button data-c="path" class="on">Ground</button><button data-c="height">Height</button><button data-c="speed">Speed</button><button data-c="drag">Forces</button><button data-c="top">From above</button>
+          </div>
+          <div id="chartLegend" class="legend"></div>
+        </div>
 
-      <div class="controls">
-        <section class="speedgen">
-          <h2>Throw speed</h2>
-          <div class="seg wide" id="spdSrc" role="group" aria-label="Where the speed comes from">
-            <button data-src="custom">Custom speed</button><button data-src="video">From my video</button>
-          </div>
-          <div class="bigspeed"><input id="v0Input" type="number" step="any" min="0" inputmode="decimal" aria-label="Launch speed"><span class="spdUnit">km/h</span></div>
-          <input id="v0Range" type="range" min="0" max="400" step="1" aria-label="Launch speed slider">
-          <div class="chips" id="spdLevels"></div>
-          <div class="gen">
-            <span>Random speed from</span>
-            <input id="genMin" type="number" step="any" min="0" inputmode="decimal" aria-label="Lowest speed">
-            <span>to</span>
-            <input id="genMax" type="number" step="any" min="0" inputmode="decimal" aria-label="Highest speed">
-            <span class="spdUnit">km/h</span>
-            <button id="btnGenSpeed" class="primary">Generate speed</button>
-          </div>
-          <p id="spdNote" class="hint" role="status"></p>
-        </section>
-
-        <section>
-          <h2>Launch</h2>
-          <div class="grid2">
-            <label class="field">Object<select id="simObjSel"></select></label>
-            <label class="field">Release height (m)<input id="h0Input" type="number" step="0.05" min="0"></label>
-          </div>
-          <label class="field">Launch angle <span id="angVal" class="num"></span>
-            <input id="angRange" type="range" min="-30" max="90" step="0.5" aria-label="Launch angle slider">
+        <p class="verdict">Lands <span id="fRange">--</span> away after <span id="fTime">--</span>, and gets <span id="fApex">--</span> off the ground. It covers <span id="fPath">--</span> through the air.</p>
+        <div class="underverdict">
+          <p id="chartReadout" class="num">Drag the yellow handle to aim. Touch the flight to read any point on it.</p>
+          <label class="unitpick">Distances in
+            <select id="distUnit"><option value="m">metres</option><option value="ft">feet</option><option value="yd">yards</option><option value="cm">centimetres</option><option value="in">inches</option><option value="km">kilometres</option><option value="mi">miles</option><option value="pitch">cricket pitches (20.12 m)</option><option value="field">football fields (100 yd)</option></select>
           </label>
-          <div class="grid2">
-            <label class="field">Spin type<select id="spinType">
-              <option value="none">No spin</option><option value="back">Backspin (lifts)</option><option value="top">Topspin (dips)</option>
-              <option value="curveL">Sidespin, curves left</option><option value="curveR">Sidespin, curves right</option>
-              <option value="gyro">Spiral (no curve)</option><option value="custom">Custom axis</option></select></label>
-            <label class="field">Spin (rpm)<input id="rpmInput" type="number" step="50" min="0"></label>
+        </div>
+
+        <div class="rack" id="simRack" role="group" aria-label="What to throw"></div>
+        <select id="simObjSel" hidden></select>
+
+        <div class="controls">
+          <div class="speedgen">
+            <h2>Speed</h2>
+            <div class="seg" id="spdSrc" role="group" aria-label="Where the speed comes from">
+              <button data-src="custom">Custom speed</button><button data-src="video">From my video</button>
+            </div>
+            <div class="bigspeed"><input id="v0Input" type="number" step="any" min="0" inputmode="decimal" aria-label="Throw speed"><span class="spdUnit">km/h</span></div>
+            <input id="v0Range" type="range" min="0" max="400" step="1" aria-label="Throw speed slider">
+            <div id="spdLevels" class="levels"></div>
+            <div class="gen">
+              <span>Random, from</span>
+              <input id="genMin" type="number" step="any" min="0" inputmode="decimal" aria-label="Lowest speed">
+              <span>to</span>
+              <input id="genMax" type="number" step="any" min="0" inputmode="decimal" aria-label="Highest speed">
+              <span class="spdUnit">km/h</span>
+              <button id="btnGenSpeed" class="primary">Generate speed</button>
+            </div>
+            <p id="spdNote" class="hint" role="status"></p>
           </div>
-          <button id="btnTypicalSpin">Use typical spin</button>
-          <p id="spinNote" class="hint" role="status"></p>
-          <details>
-            <summary>Exact angle, weight and drag</summary>
-            <div class="grid2">
-              <label class="field">Exact angle (°)<input id="angInput" type="number" step="0.5" min="-89" max="89"></label>
-              <label class="field">Weight (g)<input id="massInput" type="number" step="1" min="1"></label>
-              <label class="field">Width (cm)<input id="diaInput" type="number" step="0.1" min="0.5"></label>
+
+          <div>
+            <h2>Angle and spin</h2>
+            <label class="field slide">Launch angle <span id="angVal" class="num"></span>
+              <input id="angRange" type="range" min="-30" max="90" step="0.5" aria-label="Launch angle slider">
+            </label>
+            <label class="field">Release height (m)<input id="h0Input" type="number" step="0.05" min="0"></label>
+            <label class="field">Spin<select id="spinType">
+              <option value="none">None</option><option value="back">Backspin (lifts)</option><option value="top">Topspin (dips)</option>
+              <option value="curveL">Sidespin, curves left</option><option value="curveR">Sidespin, curves right</option>
+              <option value="gyro">Spiral (no curve)</option><option value="custom">Set the axis myself</option></select></label>
+            <label class="field">Spin rate (rpm)<input id="rpmInput" type="number" step="50" min="0"></label>
+            <button id="btnTypicalSpin" class="textbtn">Use this ball’s usual spin</button>
+            <p id="spinNote" class="hint" role="status"></p>
+          </div>
+
+          <div>
+            <h2>The ball itself</h2>
+            <label class="field">Weight (g)<input id="massInput" type="number" step="1" min="1"></label>
+            <label class="field">Width (cm)<input id="diaInput" type="number" step="0.1" min="0.5"></label>
+            <details>
+              <summary>Drag, lift and exact angles</summary>
+              <label class="field">Exact launch angle (°)<input id="angInput" type="number" step="0.5" min="-89" max="89"></label>
               <label class="field">Drag coefficient, C<sub>d</sub><input id="cdInput" type="number" step="0.01" min="0"></label>
               <label class="field">Disc lift, C<sub>L</sub><input id="clInput" type="number" step="0.01" min="0"></label>
-              <label class="field">Water soaked up (%)<input id="wetInput" type="number" step="0.5" min="0" placeholder="auto"><small>Leave blank to set it from the weather.</small></label>
-              <label class="field">Spin axis tilt (°)<input id="tiltInput" type="number" step="5"><small>0 back, 90 right, 180 top, 270 left. Needs Custom axis.</small></label>
-            </div>
-          </details>
-        </section>
-      </div>
-    </div>
-
-    <section class="where">
-      <h2>Where and when</h2>
-      <form id="placeForm" class="linkrow">
-        <input id="placeInput" type="text" aria-label="Place" placeholder="Search a city, stadium or country">
-        <button class="primary">Search</button>
-        <button type="button" id="btnMyLoc">Use my location</button>
-      </form>
-      <p id="placeState" class="hint" role="status"></p>
-      <ul id="placeResults" class="placelist"></ul>
-
-      <div class="simgrid">
-        <canvas id="altGauge" height="340" role="img" aria-label="Altitude meter. Use the altitude slider to change it."></canvas>
-        <div class="weather">
-          <label class="field">Altitude <span id="altVal" class="num"></span>
-            <input id="altInput" type="range" min="-1000" max="9000" step="5">
-          </label>
-          <label class="field">Time of day <span id="hourVal" class="num"></span>
-            <input id="hourInput" type="range" min="0" max="23.5" step="0.5">
-          </label>
-          <div class="grid2">
-            <label class="field">Temperature (°C)<input id="tempInput" type="number" step="0.5"></label>
-            <label class="field">Humidity (%)<input id="rhInput" type="number" step="1" min="0" max="100"></label>
-            <label class="field">Pressure there (hPa)<input id="presInput" type="number" step="0.1"></label>
-            <label class="field">Latitude (°)<input id="latInput" type="number" step="0.01" min="-90" max="90"></label>
-            <label class="field">Wind speed (m/s)<input id="windInput" type="number" step="0.5" min="0"></label>
-            <label class="field">Wind from (compass °)<input id="windDirInput" type="number" step="5" min="0" max="359"></label>
-            <label class="field">Rain (mm/h)<input id="rainInput" type="number" step="0.5" min="0"></label>
-            <label class="field">Snow (cm/h)<input id="snowInput" type="number" step="0.1" min="0"></label>
-            <label class="field">Throw towards (compass °)<input id="headingInput" type="number" step="5" min="0" max="359"></label>
+              <label class="field">Water soaked up (%)<input id="wetInput" type="number" step="0.5" min="0" placeholder="auto"><small>Leave blank to go by the weather.</small></label>
+              <label class="field">Spin axis tilt (°)<input id="tiltInput" type="number" step="5"><small>0 is backspin, 90 right, 180 topspin, 270 left. Works when you set the axis yourself.</small></label>
+            </details>
           </div>
-          <label class="check"><input id="lapseChk" type="checkbox" checked> Air cools with height</label>
         </div>
-        <div class="stats" id="airStats"></div>
       </div>
     </section>
 
-    <section class="split">
+    <section class="where wrap">
+      <h2>Place and weather</h2>
+      <div class="simgrid">
+        <div>
+          <form id="placeForm" class="linkrow">
+            <input id="placeInput" type="text" aria-label="Place" placeholder="City, stadium or country">
+            <button class="primary">Search</button>
+            <button type="button" id="btnMyLoc">Where I am</button>
+          </form>
+          <p id="placeState" class="hint" role="status"></p>
+          <ul id="placeResults" class="placelist"></ul>
+          <canvas id="altGauge" role="img" aria-label="Altitude meter. Use the altitude slider to change it."></canvas>
+          <label class="field slide">Altitude <span id="altVal" class="num"></span>
+            <input id="altInput" type="range" min="-1000" max="9000" step="5">
+          </label>
+          <label class="field slide">Time of day <span id="hourVal" class="num"></span>
+            <input id="hourInput" type="range" min="0" max="23.5" step="0.5">
+          </label>
+        </div>
+        <div class="weather">
+          <h3>The weather</h3>
+          <label class="field">Temperature (°C)<input id="tempInput" type="number" step="0.5"></label>
+          <label class="field">Humidity (%)<input id="rhInput" type="number" step="1" min="0" max="100"></label>
+          <label class="field">Pressure (hPa)<input id="presInput" type="number" step="0.1"></label>
+          <label class="field">Rain (mm/h)<input id="rainInput" type="number" step="0.5" min="0"></label>
+          <label class="field">Snow (cm/h)<input id="snowInput" type="number" step="0.1" min="0"></label>
+          <label class="field">Wind (m/s)<input id="windInput" type="number" step="0.5" min="0"></label>
+          <label class="field">Wind blows from (°)<input id="windDirInput" type="number" step="5" min="0" max="359"></label>
+          <label class="field">You throw towards (°)<input id="headingInput" type="number" step="5" min="0" max="359"></label>
+          <label class="field">Latitude (°)<input id="latInput" type="number" step="0.01" min="-90" max="90"></label>
+          <label class="check"><input id="lapseChk" type="checkbox" checked> Air gets colder as you go up</label>
+          <small>Directions are compass degrees: 0 north, 90 east, 180 south, 270 west.</small>
+        </div>
+        <div>
+          <h3>What the ball flies through</h3>
+          <div class="stats" id="airStats"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap duo">
       <div>
-        <h2>Flight numbers</h2>
+        <h2>How high is it at…</h2>
+        <div class="ask"><label for="tQuery">t =</label><input id="tQuery" type="number" step="0.01" min="0" inputmode="decimal"><span>seconds</span><button id="btnTQuery" class="primary">Find height</button></div>
+        <small id="tRange"></small>
+        <div id="tAnswer" class="answer" role="status" hidden></div>
+
+        <h2>What added or cost distance</h2>
+        <div id="factors" class="factors"></div>
+      </div>
+      <div>
+        <h2>Everything about this flight</h2>
         <div class="stats" id="flightStats"></div>
         <p id="finalsAll" class="hint num"></p>
       </div>
-      <div>
-        <h2>Height at a moment</h2>
-        <div class="row">
-          <label class="field grow">Time, t (seconds)<input id="tQuery" type="number" step="0.01" min="0" inputmode="decimal"><small id="tRange"></small></label>
-          <button id="btnTQuery" class="primary">Find height</button>
-        </div>
-        <div id="tAnswer" class="answer" role="status" hidden></div>
-
-        <h2>What changed the distance</h2>
-        <div id="factors" class="factors"></div>
-      </div>
     </section>
 
-    <section>
+    <section class="wrap">
       <h2>The same throw somewhere else</h2>
-      <p>Pick one to draw it on the graph. Pick it again to remove it.</p>
+      <p>Choose one to draw it on the ground above, next to yours.</p>
       <div id="whatifs" class="whatifs"></div>
     </section>
 
-    <section>
-      <h2>Why the conditions matter</h2>
+    <section class="wrap">
+      <h2>What the air does to it</h2>
       <div id="explain" class="explain"></div>
     </section>
 
-    <section>
-      <h2>The equations</h2>
+    <section class="wrap">
+      <h2>Equations</h2>
       <div id="equations" class="eq"></div>
     </section>
   </main>
