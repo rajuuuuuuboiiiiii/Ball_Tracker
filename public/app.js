@@ -1,0 +1,1253 @@
+import { Tracker, splitAtJumps } from './tracker.js';
+import { analyzeTrack, scoreTrack, trimLeadIn, homography, applyH, localVelocities } from './analysis.js';
+import { initSim, refreshSim, simFromVideo } from './simui.js';
+import { pal, font, onThemeChange } from './theme.js';
+
+const $ = id => document.getElementById(id);
+const video = $('video'), overlay = $('overlay'), stage = $('stage');
+const octx = overlay.getContext('2d');
+const proc = $('proc'), pctx = proc.getContext('2d', { willReadFrequently: true });
+
+// [id, name, size in cm (0 = unknown), flies in a gravity arc]
+const PRESETS = [
+  ['cricket', 'Cricket ball', 7.2, true], ['baseball', 'Baseball', 7.4, true], ['softball', 'Softball', 9.7, true],
+  ['tennis', 'Tennis ball', 6.7, true], ['soccer', 'Soccer ball / football', 22, true],
+  ['amfootball', 'American football', 17, true], ['rugby', 'Rugby ball', 19, true], ['basketball', 'Basketball', 24, true],
+  ['volleyball', 'Volleyball', 21, true], ['golf', 'Golf ball', 4.3, true], ['vortex', 'Vortex / howler', 0, true],
+  ['frisbee', 'Frisbee / disc', 0, false], ['other', 'Other object', 0, true],
+];
+const LEN_CHIPS = [['Cricket pitch', 20.12], ['Mound → plate', 18.44], ['Base path', 27.43], ['Penalty spot', 11], ['10 yards', 9.144], ['Hoop height', 3.05], ['Baseline → net', 11.89]];
+const LEN_TO_M = { m: 1, ft: 0.3048, yd: 0.9144 };
+const UNIT = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }];
+const CORNER_NAMES = ['far-left', 'far-right', 'near-right', 'near-left'];
+
+// Saved settings. Geometry is stored normalised (0..1) so it survives resolution changes.
+const S = {
+  preset: 'cricket', diam: 7.2, ballistic: true, slow: 1, fps: 30, thresh: 28, maxSize: 2, res: 480, units: 'kmh',
+  scaleLen: 20.12, lenUnit: 'm', fieldW: '', fieldL: '', cols: 3, rows: 3, scale: null, field: null,
+  autoTrack: true, stabilize: true, isoView: false, ignore: [], rate: 1,
+};
+// Session state.
+const R = {
+  vw: 0, vh: 0, source: null, stream: null, facing: 'environment', mode: 'none', pending: [], drag: null,
+  seed: null, trimA: null, trimB: null, manual: [], tracks: [], trackIdx: 0, result: null, fh: null,
+  analyzing: false, cancel: false, live: false, liveActive: [], recorder: null, history: [], dirty: true, tab: 'setup',
+  hudHold: 0, lastTab: 'setup',
+};
+
+try { Object.assign(S, JSON.parse(localStorage.getItem('throwTracker') || '{}')); } catch { }
+const save = () => { try { localStorage.setItem('throwTracker', JSON.stringify(S)); } catch { } };
+
+// ---------- helpers ----------
+const toPx = n => ({ x: n.x * R.vw, y: n.y * R.vh });
+const toNorm = p => ({ x: p.x / R.vw, y: p.y / R.vh });
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : 0; };
+const lenMeters = () => (+S.scaleLen || 0) * LEN_TO_M[S.lenUnit];
+const setDirty = () => { R.dirty = true; };
+
+function fmtSpeed(mps, res) {
+  if (!res || res.units !== 'm') return `${Math.round(mps)} px/s`;
+  if (S.units === 'mph') return `${(mps * 2.23694).toFixed(1)} mph`;
+  if (S.units === 'ms') return `${mps.toFixed(1)} m/s`;
+  return `${(mps * 3.6).toFixed(1)} km/h`;
+}
+function fmtDist(m, res) {
+  if (!res || res.units !== 'm') return `${Math.round(m)} px`;
+  return S.units === 'mph' ? `${(m * 3.28084).toFixed(1)} ft` : `${m.toFixed(2)} m`;
+}
+function banner(text) { const b = $('banner'); b.hidden = !text; b.textContent = text || ''; }
+let bannerTimer = 0;
+function flash(text, ms = 4000) { banner(text); clearTimeout(bannerTimer); bannerTimer = setTimeout(() => { if (R.mode === 'none') banner(''); }, ms); }
+
+function seekTo(t) {
+  return new Promise(resolve => {
+    t = Math.max(0, Math.min(t, (video.duration || t) - 1e-3));
+    if (Math.abs(video.currentTime - t) < 1e-4) return resolve();
+    const done = () => { video.removeEventListener('seeked', done); clearTimeout(timer); resolve(); };
+    const timer = setTimeout(done, 3000);
+    video.addEventListener('seeked', done);
+    video.currentTime = t;
+  });
+}
+
+// ---------- zones & calibration ----------
+function updateFieldCache() {
+  R.fh = null;
+  if (S.field && R.vw) {
+    const pts = S.field.map(toPx);
+    const H = homography(pts, UNIT), Hi = homography(UNIT, pts);
+    if (H && Hi) R.fh = { H, Hi };
+  }
+  updateCalibLabels();
+}
+
+function zoneName(c, r, cols, rows, onField) {
+  const code = String.fromCharCode(65 + c) + (r + 1);
+  if (cols !== 3 || rows !== 3) return code;
+  const rowN = onField ? ['Far', 'Mid', 'Near'] : ['Top', 'Middle', 'Bottom'];
+  return `${code} · ${rowN[r]}-${['left', 'centre', 'right'][c]}`;
+}
+
+function zoneOf(p) {
+  const cols = Math.max(1, +S.cols || 3), rows = Math.max(1, +S.rows || 3);
+  if (R.fh) {
+    const uv = applyH(R.fh.H, p);
+    const m = (+S.fieldW && +S.fieldL) ? { x: uv.x * S.fieldW, y: uv.y * S.fieldL } : null;
+    if (uv.x < 0 || uv.x > 1 || uv.y < 0 || uv.y > 1) return { label: 'Outside field', uv, m, c: -1, r: -1 };
+    const c = Math.min(cols - 1, Math.floor(uv.x * cols)), r = Math.min(rows - 1, Math.floor(uv.y * rows));
+    return { label: zoneName(c, r, cols, rows, true), uv, m, c, r };
+  }
+  const c = Math.max(0, Math.min(cols - 1, Math.floor(p.x / R.vw * cols)));
+  const r = Math.max(0, Math.min(rows - 1, Math.floor(p.y / R.vh * rows)));
+  return { label: zoneName(c, r, cols, rows, false), c, r };
+}
+
+function getPPM(pts) {
+  if (S.scale && lenMeters() > 0) {
+    const [a, b] = S.scale.map(toPx);
+    return { ppm: dist(a, b) / lenMeters(), source: 'your scale line' };
+  }
+  const sizes = pts.map(p => p.size || 0).filter(s => s > 0);
+  if (+S.diam > 0 && sizes.length >= 3 && median(sizes) > 2) return { ppm: median(sizes) / (S.diam / 100), source: 'the ball’s size (rough — draw a scale line for accuracy)' };
+  return { ppm: null, source: 'none' };
+}
+
+function updateCalibLabels() {
+  $('scaleState').textContent = S.scale ? `· set (${Math.round(dist(...S.scale.map(toPx)))} px = ${S.scaleLen} ${S.lenUnit})` : '· not set';
+  $('fieldState').textContent = S.field ? (R.fh ? '· set' : '· corners don’t form a rectangle — redo') : '· not set';
+}
+
+// ---------- loading sources ----------
+function onVideoReady() {
+  R.vw = video.videoWidth; R.vh = video.videoHeight;
+  $('empty').hidden = true;
+  layoutStage();
+  updateFieldCache();
+  setDirty();
+}
+
+// MediaRecorder WebM files report an infinite duration until you seek to the end once.
+let durationFix = null;
+function ensureDuration() {
+  if (isFinite(video.duration) || R.source !== 'file') return Promise.resolve();
+  if (!durationFix) {
+    durationFix = new Promise(resolve => {
+      const done = () => {
+        if (!isFinite(video.duration) && !timedOut) return;
+        video.removeEventListener('durationchange', done);
+        clearTimeout(timer);
+        durationFix = null;
+        video.currentTime = 0;
+        resolve();
+      };
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; done(); }, 4000);
+      video.addEventListener('durationchange', done);
+      video.currentTime = 1e101;
+    });
+  }
+  return durationFix;
+}
+
+video.addEventListener('loadedmetadata', async () => {
+  onVideoReady();
+  video.playbackRate = S.rate;
+  await ensureDuration();
+  // Auto-track every newly loaded clip (upload, link, recording, demo).
+  if (R.source === 'file' && R.pendingAuto) {
+    R.pendingAuto = false;
+    if (!S.autoTrack) return;
+    if (video.duration > 90) { flash('Long video: trim it to the throw (Track tab), then press Track the ball.', 8000); return; }
+    setTimeout(() => { if (!R.analyzing && R.source === 'file') analyze(); }, 400);
+  }
+});
+video.addEventListener('resize', onVideoReady);
+video.addEventListener('error', () => {
+  if (R.source === 'file') flash('This video can’t be played in this browser (unsupported format or the link stopped working).', 8000);
+});
+
+function resetAnalysis() {
+  R.seed = null; R.trimA = null; R.trimB = null; R.manual = []; R.tracks = []; R.result = null; R.liveActive = [];
+  R.autoMask = null; R.isoImage = null;
+  updateTrackLabels(); renderResult();
+}
+
+function loadSrc(src, crossOrigin) {
+  stopCamera();
+  resetAnalysis();
+  R.source = 'file';
+  video.srcObject = null;
+  if (crossOrigin) video.crossOrigin = 'anonymous'; else video.removeAttribute('crossorigin');
+  video.muted = true;
+  video.src = src;
+  R.pendingAuto = true;
+  video.load();
+  $('transport').hidden = false;
+  $('rateBar').hidden = false;
+  $('liveBar').hidden = true;
+  $('hud').hidden = true;
+  $('fileTrack').hidden = false;
+  $('liveTrack').hidden = true;
+}
+
+async function startCamera() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    flash('Camera needs the secure https:// address of this app (see the link on the computer).', 8000);
+    return;
+  }
+  stopCamera();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: R.facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } },
+    });
+  } catch (e) {
+    flash('Couldn’t open the camera: ' + e.message, 8000);
+    return;
+  }
+  resetAnalysis();
+  R.stream = stream;
+  R.source = 'camera';
+  video.removeAttribute('src');
+  video.srcObject = stream;
+  video.muted = true;
+  await video.play().catch(() => { });
+  const fr = stream.getVideoTracks()[0].getSettings().frameRate;
+  $('transport').hidden = true;
+  $('rateBar').hidden = true;
+  $('liveBar').hidden = false;
+  $('fileTrack').hidden = true;
+  $('liveTrack').hidden = false;
+  $('hudSub').textContent = fr ? `camera ${Math.round(fr)} fps` : '';
+}
+
+function stopCamera() {
+  stopLive();
+  if (R.recorder) R.recorder.stop();
+  if (R.stream) R.stream.getTracks().forEach(t => t.stop());
+  R.stream = null;
+}
+
+// ---------- auto analysis of a clip ----------
+function toVideoPts(tr, sc) {
+  return trimLeadIn(tr.pts).map(p => ({ mt: p.t, x: p.x / sc, y: p.y / sc, size: p.minor / sc }));
+}
+
+async function analyze() {
+  if (R.source !== 'file' || R.analyzing || !R.vw) return;
+  setManual(false);
+  R.analyzing = true; R.cancel = false;
+  await ensureDuration();
+  if (!isFinite(video.duration)) {
+    R.analyzing = false;
+    flash('Couldn’t read this clip’s length. Try playing it through once, then press Track the ball again.', 8000);
+    return;
+  }
+  const sc = Math.min(1, S.res / Math.max(R.vw, R.vh));
+  const pw = Math.round(R.vw * sc), ph = Math.round(R.vh * sc);
+  proc.width = pw; proc.height = ph;
+  const protect = R.seed ? { x: R.seed.x * sc, y: R.seed.y * sc, r: 0.05 * Math.max(pw, ph) } : null;
+  const tracker = new Tracker(pw, ph, { threshold: S.thresh, maxAreaFrac: S.maxSize / 100, ignore: ignoreMask(pw, ph), protect, stabilize: S.stabilize });
+  const tA = R.trimA ?? 0, tB = R.trimB ?? video.duration;
+  const frameTimes = [], frameBlobs = [];
+  R.autoMask = null;
+  $('progress').hidden = false;
+  $('btnAnalyze').disabled = true;
+  banner('Auto-tracking… keep this screen open');
+
+  // Pass 1: find moving things in every frame (tracking happens after overlays are known).
+  const handle = mt => {
+    pctx.drawImage(video, 0, 0, pw, ph);
+    const blobs = tracker.detect(pctx.getImageData(0, 0, pw, ph).data, mt);
+    frameTimes.push(mt);
+    frameBlobs.push({ t: mt, blobs });
+    if (S.isoView) updateIsoImage(tracker, pw, ph);
+    R.debugBlobs = blobs.map(b => ({ x: b.x / sc, y: b.y / sc, r: Math.max(2, b.major / sc / 2) }));
+    const f = Math.max(0, Math.min(1, (mt - tA) / Math.max(1e-6, tB - tA)));
+    $('progress').querySelector('i').style.width = (f * 100).toFixed(1) + '%';
+    $('progressText').textContent = `${Math.round(f * 100)}%`;
+    setDirty();
+  };
+
+  video.pause();
+  await seekTo(tA);
+  if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+    await new Promise(resolve => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        video.pause();
+        video.removeEventListener('ended', finish);
+        resolve();
+      };
+      let lastPresented = -1, seen = 0, skipped = 0;
+      const cb = (now, md) => {
+        if (done) return;
+        if (R.cancel) return finish();
+        // Slow down further if the device can't keep up and frames get skipped.
+        if (lastPresented >= 0) {
+          seen++;
+          skipped += Math.max(0, md.presentedFrames - lastPresented - 1);
+          if (seen >= 20) {
+            if (skipped > seen * 0.25 && video.playbackRate > 0.0625) video.playbackRate = Math.max(0.0625, video.playbackRate / 2);
+            seen = skipped = 0;
+          }
+        }
+        lastPresented = md.presentedFrames;
+        handle(md.mediaTime);
+        if (md.mediaTime >= tB - 1e-3) return finish();
+        video.requestVideoFrameCallback(cb);
+      };
+      video.requestVideoFrameCallback(cb);
+      video.addEventListener('ended', finish);
+      // Slow playback so every frame gets presented (and processed).
+      video.playbackRate = Math.max(0.0625, Math.min(0.5, 15 / (+S.fps || 30)));
+      video.play().catch(finish);
+    });
+  } else {
+    const step = 1 / (+S.fps || 30);
+    for (let t = tA; t <= tB && !R.cancel; t += step) { await seekTo(t); handle(t); }
+  }
+  video.playbackRate = S.rate;
+
+  // Frame rate from the presented frames' timestamps.
+  const dts = [];
+  for (let i = 1; i < frameTimes.length; i++) if (frameTimes[i] > frameTimes[i - 1]) dts.push(frameTimes[i] - frameTimes[i - 1]);
+  if (dts.length > 5) {
+    const fps = 1 / median(dts);
+    $('fpsHint').textContent = `Detected ≈ ${fps.toFixed(1)} fps from the clip.`;
+    S.fps = Math.round(fps);
+    $('fpsInput').value = S.fps;
+    save();
+  }
+
+  // Pass 2: mask spots that kept moving all clip long (watermarks, tickers, crowds), then track.
+  tracker.buildOverlay();
+  R.autoMask = tracker.overlay ? { w: pw, h: ph, data: tracker.overlay, frac: tracker.overlayFrac } : null;
+  R.isoImage = null;
+  for (const f of frameBlobs) tracker.associate(tracker.filterBlobs(f.blobs), f.t);
+
+  const diag = Math.hypot(R.vw, R.vh);
+  let tracks = tracker.finish()
+    .map(tr => ({ pts: toVideoPts(tr, sc), slow: S.slow }))
+    .map(tr => ({ ...tr, score: scoreTrack(tr.pts) }))
+    .filter(tr => tr.score > 0 && dist(tr.pts[0], tr.pts[tr.pts.length - 1]) > 0.03 * diag);
+  if (R.seed) {
+    const seed = R.seed;
+    for (const tr of tracks) {
+      const near = tr.pts.filter(p => Math.abs(p.mt - seed.mt) < 0.25);
+      tr.seedDist = near.length ? Math.min(...near.map(p => dist(p, seed))) : Infinity;
+    }
+    tracks.sort((a, b) => ((a.seedDist < 0.06 * diag ? 0 : 1) - (b.seedDist < 0.06 * diag ? 0 : 1)) || b.score - a.score);
+  } else tracks.sort((a, b) => b.score - a.score);
+  tracks = tracks.slice(0, 10);
+
+  R.liveActive = []; R.debugBlobs = null;
+  R.analyzing = false;
+  $('progress').hidden = true;
+  $('btnAnalyze').disabled = false;
+  banner('');
+  R.tracks = tracks; R.trackIdx = 0;
+  computeResult();
+  if (!tracks.length) {
+    flash('No moving object found. Try: trim to the throw, lower Motion sensitivity, tap the ball first, or use Manual tracking.', 9000);
+  } else switchTab('results');
+}
+
+function computeResult() {
+  const tr = R.tracks[R.trackIdx];
+  if (!tr) { R.result = null; renderResult(); setDirty(); return; }
+  const pts = tr.pts.map(p => ({ ...p, t: p.mt / (tr.slow || 1) }));
+  const ppm = getPPM(pts);
+  const res = analyzeTrack(pts, { ppm: ppm.ppm, ballistic: S.ballistic });
+  if (res) {
+    res.ppmSource = ppm.source;
+    res.ppm = ppm.ppm;
+    res.slow = tr.slow || 1;
+    res.zStart = zoneOf(res.start);
+    res.zLand = zoneOf(res.land);
+    res.zEnd = zoneOf(res.end);
+    res.manual = !!tr.manual;
+  }
+  R.result = res;
+  renderResult();
+  setDirty();
+}
+
+// ---------- manual tracking ----------
+function setManual(on) {
+  if (on && R.source !== 'file') return;
+  R.mode = on ? 'manual' : (R.mode === 'manual' ? 'none' : R.mode);
+  $('btnManual').textContent = on ? 'Stop tapping' : 'Start tapping';
+  $('btnManual').classList.toggle('on', on);
+  if (on) { video.pause(); banner('Tap the ball. Each tap jumps one frame ahead.'); } else if (R.mode === 'none') banner('');
+  updateTrackLabels();
+}
+
+function stepFrame(dir) {
+  video.pause();
+  return seekTo(video.currentTime + dir / (+S.fps || 30));
+}
+
+// ---------- live radar ----------
+// ---------- ball isolation ----------
+// User ignore boxes (normalised rects) as a per-pixel mask at processing resolution.
+function ignoreMask(pw, ph) {
+  if (!S.ignore || !S.ignore.length) return null;
+  const m = new Uint8Array(pw * ph);
+  for (const r of S.ignore) {
+    const x0 = Math.max(0, Math.floor(Math.min(r.x0, r.x1) * pw)), x1 = Math.min(pw, Math.ceil(Math.max(r.x0, r.x1) * pw));
+    const y0 = Math.max(0, Math.floor(Math.min(r.y0, r.y1) * ph)), y1 = Math.min(ph, Math.ceil(Math.max(r.y0, r.y1) * ph));
+    for (let y = y0; y < y1; y++) m.fill(1, y * pw + x0, y * pw + x1);
+  }
+  return m;
+}
+
+// What the tracker sees: moving pixels in yellow, masked-out areas in red, everything else hidden.
+const isoCanvas = document.createElement('canvas');
+function updateIsoImage(tracker, pw, ph) {
+  if (isoCanvas.width !== pw || isoCanvas.height !== ph) { isoCanvas.width = pw; isoCanvas.height = ph; }
+  const ctx = isoCanvas.getContext('2d');
+  const img = ctx.createImageData(pw, ph), d = img.data;
+  const ign = tracker.opts.ignore, ov = tracker.overlay, m = tracker.mask;
+  for (let i = 0, j = 0; i < pw * ph; i++, j += 4) {
+    if ((ign && ign[i]) || (ov && ov[i])) { d[j] = 255; d[j + 1] = 60; d[j + 2] = 60; d[j + 3] = 110; }
+    else if (m[i]) { d[j] = 255; d[j + 1] = 210; d[j + 2] = 63; d[j + 3] = 255; }
+  }
+  ctx.putImageData(img, 0, 0);
+  R.isoImage = isoCanvas;
+}
+
+function maskCanvas(mask) {
+  const c = document.createElement('canvas');
+  c.width = mask.w; c.height = mask.h;
+  const ctx = c.getContext('2d'), img = ctx.createImageData(mask.w, mask.h);
+  for (let i = 0; i < mask.data.length; i++) if (mask.data[i]) { img.data[i * 4] = 255; img.data[i * 4 + 1] = 60; img.data[i * 4 + 2] = 60; img.data[i * 4 + 3] = 110; }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+function drawIsolation(u) {
+  if (!S.isoView || !R.vw) return;
+  const live = R.analyzing || R.live;
+  if (live && R.isoImage) {
+    octx.fillStyle = '#000000d9';
+    octx.fillRect(0, 0, R.vw, R.vh);
+    octx.imageSmoothingEnabled = false;
+    octx.drawImage(R.isoImage, 0, 0, R.vw, R.vh);
+    return;
+  }
+  // After analysis: spotlight on the ball, everything else dimmed; auto-masked areas tinted.
+  const tr = R.tracks[R.trackIdx];
+  const p = R.source === 'file' && tr ? trackPosAt(tr.pts, video.currentTime) : null;
+  octx.save();
+  octx.beginPath();
+  octx.rect(0, 0, R.vw, R.vh);
+  if (p) { const r = Math.max(30 * u, (R.result ? R.result.medianSize : 10) * 2.5); octx.moveTo(p.x + r, p.y); octx.arc(p.x, p.y, r, 0, Math.PI * 2, true); }
+  octx.fillStyle = p ? '#000000c0' : '#00000080';
+  octx.fill('evenodd');
+  octx.restore();
+  if (R.autoMask) {
+    if (!R.autoMask.canvas) R.autoMask.canvas = maskCanvas(R.autoMask);
+    octx.imageSmoothingEnabled = false;
+    octx.drawImage(R.autoMask.canvas, 0, 0, R.vw, R.vh);
+  }
+}
+
+function drawIgnoreZones(u) {
+  const rects = (S.ignore || []).map(r => ({ x: Math.min(r.x0, r.x1) * R.vw, y: Math.min(r.y0, r.y1) * R.vh, w: Math.abs(r.x1 - r.x0) * R.vw, h: Math.abs(r.y1 - r.y0) * R.vh }));
+  for (const r of rects) {
+    octx.fillStyle = '#ff5a5f33'; octx.fillRect(r.x, r.y, r.w, r.h);
+    octx.strokeStyle = '#ff5a5f'; octx.lineWidth = 1.5 * u; octx.setLineDash([5 * u, 4 * u]); octx.strokeRect(r.x, r.y, r.w, r.h); octx.setLineDash([]);
+    label('ignored', r.x + 4 * u, r.y + 4 * u, u, '#ff5a5f');
+  }
+}
+
+function stopLive() {
+  R.live = false;
+  R.liveActive = [];
+  R.isoImage = null;
+  $('btnLive').textContent = 'Start live radar';
+  $('btnLive').classList.add('primary');
+}
+
+function startLive() {
+  if (!R.stream || !R.vw) return;
+  R.live = true;
+  $('btnLive').textContent = 'Stop radar';
+  $('btnLive').classList.remove('primary');
+  $('hud').hidden = false;
+  $('hudSpeed').textContent = '--';
+  const sc = Math.min(1, 360 / Math.max(R.vw, R.vh));
+  const pw = Math.round(R.vw * sc), ph = Math.round(R.vh * sc);
+  proc.width = pw; proc.height = ph;
+  const tracker = new Tracker(pw, ph, { threshold: S.thresh, maxAreaFrac: S.maxSize / 100, maxMiss: 3, ignore: ignoreMask(pw, ph), stabilize: S.stabilize });
+  const diag = Math.hypot(R.vw, R.vh);
+  tracker.onClose = tr => {
+    const piece = splitAtJumps(tr.pts, Math.max(pw, ph)).sort((a, b) => b.length - a.length)[0];
+    if (!piece) return;
+    const pts = toVideoPts({ pts: piece }, sc);
+    if (pts.length < 6 || dist(pts[0], pts[pts.length - 1]) < 0.08 * diag || scoreTrack(pts) <= 0) return;
+    R.tracks = [{ pts, slow: 1, score: scoreTrack(pts) }];
+    R.trackIdx = 0;
+    computeResult();
+    const res = R.result;
+    if (!res) return;
+    R.history.unshift({ when: new Date(), speed: fmtSpeed(res.releaseSpeed, res), zones: `${res.zStart.label.split(' ')[0]} → ${res.zLand.label.split(' ')[0]}` });
+    renderHistory();
+    $('hudSpeed').textContent = fmtSpeed(res.releaseSpeed, res);
+    $('hudSub').textContent = 'last throw';
+    R.hudHold = performance.now() + 3000;
+  };
+  let lastT = -1;
+  const useVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+  const tick = (now, md) => {
+    if (!R.live) return;
+    const t = md && md.mediaTime > 0 ? md.mediaTime : now / 1000;
+    if (t > lastT) {
+      lastT = t;
+      pctx.drawImage(video, 0, 0, pw, ph);
+      tracker.process(pctx.getImageData(0, 0, pw, ph).data, t);
+      if (S.isoView) updateIsoImage(tracker, pw, ph); else R.isoImage = null;
+      R.liveActive = tracker.active.filter(tr => tr.pts.length >= 3).map(tr => ({ pts: toVideoPts(tr, sc) }));
+      if (performance.now() > R.hudHold) {
+        const best = R.liveActive.sort((a, b) => b.pts.length - a.pts.length)[0];
+        if (best && best.pts.length >= 4) {
+          const pts = best.pts.slice(-5).map(p => ({ ...p, t: p.mt }));
+          const v = localVelocities(pts, 2).pop();
+          const ppm = getPPM(pts);
+          const mps = Math.hypot(v.x, v.y) / (ppm.ppm || 1);
+          $('hudSpeed').textContent = fmtSpeed(mps, { units: ppm.ppm ? 'm' : 'px' });
+          $('hudSub').textContent = 'tracking…';
+        }
+      }
+      setDirty();
+    }
+    useVFC ? video.requestVideoFrameCallback(tick) : requestAnimationFrame(n => tick(n, null));
+  };
+  useVFC ? video.requestVideoFrameCallback(tick) : requestAnimationFrame(n => tick(n, null));
+}
+
+function toggleRecord() {
+  if (R.recorder) { R.recorder.stop(); return; }
+  if (!R.stream || typeof MediaRecorder === 'undefined') { flash('Recording isn’t supported in this browser.'); return; }
+  const types = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+  const type = types.find(t => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
+  const rec = new MediaRecorder(R.stream, type ? { mimeType: type, videoBitsPerSecond: 8e6 } : undefined);
+  const chunks = [];
+  rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  rec.onstop = () => {
+    R.recorder = null;
+    $('btnRecord').textContent = 'Record clip';
+    $('btnRecord').classList.remove('rec');
+    const blob = new Blob(chunks, { type: rec.mimeType || 'video/webm' });
+    R.lastRecording = blob;
+    loadSrc(URL.createObjectURL(blob));
+    flash(S.autoTrack ? 'Clip recorded. Auto-tracking it now…' : 'Clip recorded. Press Track the ball on the Track tab.', 6000);
+    switchTab('track');
+  };
+  rec.start(200);
+  R.recorder = rec;
+  $('btnRecord').textContent = 'Stop recording';
+  $('btnRecord').classList.add('rec');
+}
+
+// ---------- demo clip (known speed) ----------
+async function makeDemo() {
+  if (typeof MediaRecorder === 'undefined') { flash('This browser can’t generate the demo clip.'); return; }
+  const W = 1280, H = 720, ppm = 30, ground = 620, x0 = 120, y0 = ground - 2 * ppm;
+  const v = 30, ang = 8 * Math.PI / 180, g = 9.81, lead = 0.6, total = 2.4, e = 0.45;
+  const vx = v * Math.cos(ang), vy = v * Math.sin(ang);
+  const tHit = (vy + Math.sqrt(vy * vy + 2 * g * 2)) / g;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  const ballAt = t => {
+    if (t < tHit) return { x: x0 + vx * t * ppm, y: y0 - (vy * t - g * t * t / 2) * ppm };
+    const tb = t - tHit, vyb = (g * tHit - vy) * e;
+    return { x: x0 + (vx * tHit + vx * 0.8 * tb) * ppm, y: ground - Math.max(0, vyb * tb - g * tb * tb / 2) * ppm };
+  };
+  const scene = t => {
+    const sky = x.createLinearGradient(0, 0, 0, ground);
+    sky.addColorStop(0, '#6aa6d8'); sky.addColorStop(1, '#bcd9ee');
+    x.fillStyle = sky; x.fillRect(0, 0, W, ground);
+    x.fillStyle = '#3f7d3a'; x.fillRect(0, ground - 40, W, H);
+    x.fillStyle = '#c9b27a'; x.fillRect(60, ground - 6, 720, 18);
+    x.fillStyle = '#fff'; x.fillRect(x0 - 2, ground - 10, 4, 26); x.fillRect(x0 + 20 * ppm - 2, ground - 10, 4, 26);
+    x.fillStyle = '#ff7a00';
+    for (const cx of [x0, x0 + 20 * ppm]) { x.beginPath(); x.moveTo(cx - 9, ground + 12); x.lineTo(cx + 9, ground + 12); x.lineTo(cx, ground - 12); x.fill(); }
+    x.fillStyle = '#123'; x.font = '20px sans-serif'; x.fillText('0 m', x0 - 14, ground + 40); x.fillText('20 m', x0 + 20 * ppm - 20, ground + 40);
+    // thrower: a big moving shape the tracker should ignore
+    const sway = Math.sin(t * 6) * 6;
+    x.fillStyle = '#20304a'; x.fillRect(x0 - 60 + sway, y0 - 40, 34, 100);
+    x.beginPath(); x.arc(x0 - 43 + sway, y0 - 55, 16, 0, Math.PI * 2); x.fill();
+    if (t >= lead) {
+      const b = ballAt(t - lead);
+      x.fillStyle = '#c1121f'; x.beginPath(); x.arc(b.x, b.y, 7, 0, Math.PI * 2); x.fill();
+    }
+  };
+  scene(0);
+  const stream = c.captureStream(0);
+  const vtrack = stream.getVideoTracks()[0];
+  const types = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+  const type = types.find(t => MediaRecorder.isTypeSupported(t));
+  const rec = new MediaRecorder(stream, type ? { mimeType: type, videoBitsPerSecond: 10e6 } : undefined);
+  const chunks = [];
+  rec.ondataavailable = ev => { if (ev.data.size) chunks.push(ev.data); };
+  banner('Generating demo clip…');
+  const done = new Promise(r => { rec.onstop = r; });
+  rec.start(100);
+  const t0 = performance.now();
+  await new Promise(resolve => {
+    // Timer-driven with explicit frames so it also works when the page isn't being painted.
+    const frame = () => {
+      const t = (performance.now() - t0) / 1000;
+      scene(t);
+      if (vtrack.requestFrame) vtrack.requestFrame();
+      if (t < total) setTimeout(frame, 1000 / 60); else resolve();
+    };
+    frame();
+  });
+  rec.stop();
+  await done;
+  stream.getTracks().forEach(tr => tr.stop());
+  loadSrc(URL.createObjectURL(new Blob(chunks, { type: rec.mimeType || 'video/webm' })));
+  S.scale = [{ x: x0 / W, y: ground / H }, { x: (x0 + 20 * ppm) / W, y: ground / H }];
+  S.scaleLen = 20; S.lenUnit = 'm'; S.slow = 1; S.ballistic = true;
+  S.field = null;
+  syncInputs(); save(); updateFieldCache();
+  flash('Demo: ball released at 108 km/h (30 m/s), 8° up, from 2 m. Scale line is set on the cones.' + (S.autoTrack ? ' Auto-tracking…' : ' Press Track the ball.'), 9000);
+  switchTab('track');
+}
+
+// ---------- drawing ----------
+function layoutStage() {
+  if ($('measure').hidden) return; // no size while the simulator is open
+  const ratio = R.vw && R.vh ? R.vw / R.vh : 16 / 9;
+  const maxW = stage.parentElement.clientWidth, maxH = window.innerHeight * 0.62;
+  const w = Math.min(maxW, maxH * ratio);
+  stage.style.width = w + 'px';
+  stage.style.height = w / ratio + 'px';
+  stage.style.aspectRatio = 'auto';
+  setDirty();
+}
+
+function draw() {
+  const rect = stage.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  const W = Math.round(rect.width * dpr), H = Math.round(rect.height * dpr);
+  if (overlay.width !== W || overlay.height !== H) { overlay.width = W; overlay.height = H; }
+  octx.setTransform(1, 0, 0, 1, 0, 0);
+  octx.clearRect(0, 0, W, H);
+  if (!R.vw || !W) return;
+  const s = W / R.vw, u = dpr / s; // u = one CSS pixel in video pixels
+  octx.setTransform(s, 0, 0, s, 0, 0);
+  octx.lineJoin = octx.lineCap = 'round';
+  octx.font = `600 ${12 * u}px "Instrument Sans", system-ui, sans-serif`;
+  drawIsolation(u);
+  if (R.tab === 'track' || S.isoView || R.mode === 'ignore') drawIgnoreZones(u);
+  drawZones(u);
+  drawScale(u);
+  drawResult(u);
+  drawLive(u);
+  drawTaps(u);
+}
+
+function label(text, x, y, u, color) {
+  octx.font = `600 ${12 * u}px "Instrument Sans", system-ui, sans-serif`;
+  const w = octx.measureText(text).width + 10 * u, h = 18 * u;
+  x = Math.max(2 * u, Math.min(R.vw - w - 2 * u, x));
+  y = Math.max(2 * u, Math.min(R.vh - h - 2 * u, y));
+  octx.fillStyle = '#000000b3';
+  octx.fillRect(x, y, w, h);
+  octx.fillStyle = color;
+  octx.fillText(text, x + 5 * u, y + 13 * u);
+}
+
+function dot(p, r, fill, stroke, u) {
+  octx.beginPath(); octx.arc(p.x, p.y, r, 0, Math.PI * 2);
+  if (fill) { octx.fillStyle = fill; octx.fill(); }
+  if (stroke) { octx.strokeStyle = stroke; octx.lineWidth = 2 * u; octx.stroke(); }
+}
+
+function drawZones(u) {
+  const cols = Math.max(1, +S.cols || 3), rows = Math.max(1, +S.rows || 3);
+  const res = R.result;
+  if (R.fh) {
+    const Q = (a, b) => applyH(R.fh.Hi, { x: a, y: b });
+    const cell = (c, r, color) => {
+      octx.beginPath();
+      const pts = [Q(c / cols, r / rows), Q((c + 1) / cols, r / rows), Q((c + 1) / cols, (r + 1) / rows), Q(c / cols, (r + 1) / rows)];
+      pts.forEach((p, i) => i ? octx.lineTo(p.x, p.y) : octx.moveTo(p.x, p.y));
+      octx.closePath(); octx.fillStyle = color; octx.fill();
+    };
+    if (res && res.zLand.c >= 0) cell(res.zLand.c, res.zLand.r, '#ff5a5f40');
+    octx.strokeStyle = '#ffffffaa'; octx.lineWidth = 2 * u;
+    octx.beginPath();
+    S.field.map(toPx).forEach((p, i) => i ? octx.lineTo(p.x, p.y) : octx.moveTo(p.x, p.y));
+    octx.closePath(); octx.stroke();
+    octx.strokeStyle = '#ffffff55'; octx.lineWidth = 1 * u;
+    octx.beginPath();
+    for (let i = 1; i < cols; i++) { const a = Q(i / cols, 0), b = Q(i / cols, 1); octx.moveTo(a.x, a.y); octx.lineTo(b.x, b.y); }
+    for (let j = 1; j < rows; j++) { const a = Q(0, j / rows), b = Q(1, j / rows); octx.moveTo(a.x, a.y); octx.lineTo(b.x, b.y); }
+    octx.stroke();
+    octx.fillStyle = '#ffffffcc';
+    octx.font = `600 ${11 * u}px "Instrument Sans", system-ui, sans-serif`;
+    for (let c = 0; c < cols; c++) for (let r = 0; r < rows; r++) {
+      const p = Q((c + 0.5) / cols, (r + 0.5) / rows);
+      const t = String.fromCharCode(65 + c) + (r + 1);
+      octx.fillText(t, p.x - octx.measureText(t).width / 2, p.y + 4 * u);
+    }
+    if (R.tab === 'calib') S.field.map(toPx).forEach((p, i) => { dot(p, 9 * u, '#ffd23f55', '#ffd23f', u); label(String(i + 1), p.x + 8 * u, p.y - 22 * u, u, '#ffd23f'); });
+  } else if (R.tab === 'calib' || res) {
+    if (res) {
+      const z = res.zLand;
+      octx.fillStyle = '#ff5a5f22';
+      octx.fillRect(z.c * R.vw / cols, z.r * R.vh / rows, R.vw / cols, R.vh / rows);
+    }
+    octx.strokeStyle = '#ffffff30'; octx.lineWidth = 1 * u;
+    octx.beginPath();
+    for (let i = 1; i < cols; i++) { octx.moveTo(i * R.vw / cols, 0); octx.lineTo(i * R.vw / cols, R.vh); }
+    for (let j = 1; j < rows; j++) { octx.moveTo(0, j * R.vh / rows); octx.lineTo(R.vw, j * R.vh / rows); }
+    octx.stroke();
+  }
+}
+
+function drawScale(u) {
+  if (!S.scale) return;
+  const [a, b] = S.scale.map(toPx);
+  octx.strokeStyle = '#5ab0ff'; octx.lineWidth = 3 * u;
+  octx.beginPath(); octx.moveTo(a.x, a.y); octx.lineTo(b.x, b.y); octx.stroke();
+  const ang = Math.atan2(b.y - a.y, b.x - a.x) + Math.PI / 2, tk = 8 * u;
+  octx.beginPath();
+  for (const p of [a, b]) { octx.moveTo(p.x - Math.cos(ang) * tk, p.y - Math.sin(ang) * tk); octx.lineTo(p.x + Math.cos(ang) * tk, p.y + Math.sin(ang) * tk); }
+  octx.stroke();
+  if (R.tab === 'calib') { dot(a, 9 * u, '#5ab0ff44', '#5ab0ff', u); dot(b, 9 * u, '#5ab0ff44', '#5ab0ff', u); }
+  label(`${S.scaleLen} ${S.lenUnit}`, (a.x + b.x) / 2 - 20 * u, (a.y + b.y) / 2 - 26 * u, u, '#5ab0ff');
+}
+
+function trackPosAt(pts, mt) {
+  if (!pts.length || mt < pts[0].mt - 0.02 || mt > pts[pts.length - 1].mt + 0.02) return null;
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i].mt >= mt) {
+      const a = pts[i - 1], b = pts[i], f = (mt - a.mt) / (b.mt - a.mt || 1);
+      return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+    }
+  }
+  return pts[pts.length - 1];
+}
+
+function drawResult(u) {
+  const res = R.result;
+  if (!res) return;
+  const { fx, fy, tA, tB } = res.fit;
+  // after-landing path
+  const post = res.points.slice(res.flight.length - 1);
+  if (post.length > 1) {
+    octx.setLineDash([6 * u, 6 * u]); octx.strokeStyle = '#ffd23f99'; octx.lineWidth = 2 * u;
+    octx.beginPath(); post.forEach((p, i) => i ? octx.lineTo(p.x, p.y) : octx.moveTo(p.x, p.y)); octx.stroke();
+    octx.setLineDash([]);
+  }
+  // fitted flight
+  octx.strokeStyle = '#000000aa'; octx.lineWidth = 6 * u;
+  const curve = () => { octx.beginPath(); for (let i = 0; i <= 80; i++) { const t = tA + (tB - tA) * i / 80; i ? octx.lineTo(fx.at(t), fy.at(t)) : octx.moveTo(fx.at(t), fy.at(t)); } octx.stroke(); };
+  curve();
+  octx.strokeStyle = '#ffd23f'; octx.lineWidth = 3 * u; curve();
+  for (const p of res.points) dot(p, 2.5 * u, '#ffffffdd', null, u);
+
+  octx.beginPath();
+  octx.ellipse(res.land.x, res.land.y, res.landRadiusPx * 1.6, res.landRadiusPx, 0, 0, Math.PI * 2);
+  octx.fillStyle = '#ff5a5f55'; octx.fill(); octx.strokeStyle = '#ff5a5f'; octx.lineWidth = 2 * u; octx.stroke();
+  dot(res.start, 7 * u, '#3ddc84', '#000', u);
+  if (dist(res.end, res.land) > 10 * u) { octx.fillStyle = '#5ab0ff'; octx.fillRect(res.end.x - 6 * u, res.end.y - 6 * u, 12 * u, 12 * u); }
+  label(`START ${res.zStart.label.split(' ')[0]} · ${fmtSpeed(res.releaseSpeed, res)}`, res.start.x + 10 * u, res.start.y - 28 * u, u, '#3ddc84');
+  label(`${res.landingKind === 'end' ? 'END OF FLIGHT' : 'LAND'} ${res.zLand.label.split(' ')[0]}`, res.land.x + 10 * u, res.land.y + 10 * u, u, '#ff5a5f');
+  if (dist(res.end, res.land) > 10 * u) label(`END ${res.zEnd.label.split(' ')[0]}`, res.end.x - 50 * u, res.end.y + 10 * u, u, '#5ab0ff');
+
+  if (R.source === 'file') {
+    const tr = R.tracks[R.trackIdx];
+    const p = tr && trackPosAt(tr.pts, video.currentTime);
+    if (p) { octx.beginPath(); octx.arc(p.x, p.y, 12 * u, 0, Math.PI * 2); octx.strokeStyle = '#ffd23f'; octx.lineWidth = 2.5 * u; octx.stroke(); }
+  }
+}
+
+function drawLive(u) {
+  if (R.debugBlobs) for (const b of R.debugBlobs) { octx.strokeStyle = '#ffffff55'; octx.lineWidth = 1 * u; octx.beginPath(); octx.arc(b.x, b.y, b.r + 3 * u, 0, Math.PI * 2); octx.stroke(); }
+  for (const tr of R.liveActive) {
+    octx.strokeStyle = '#ffd23f'; octx.lineWidth = 3 * u;
+    octx.beginPath(); tr.pts.forEach((p, i) => i ? octx.lineTo(p.x, p.y) : octx.moveTo(p.x, p.y)); octx.stroke();
+    dot(tr.pts[tr.pts.length - 1], 5 * u, '#ffd23f', null, u);
+  }
+}
+
+function drawTaps(u) {
+  if (R.seed) {
+    const near = R.source === 'file' && Math.abs(video.currentTime - R.seed.mt) < 0.05;
+    octx.strokeStyle = near ? '#3ddc84' : '#3ddc8466'; octx.lineWidth = 2 * u;
+    octx.beginPath(); octx.arc(R.seed.x, R.seed.y, 14 * u, 0, Math.PI * 2); octx.stroke();
+    octx.beginPath(); octx.moveTo(R.seed.x - 20 * u, R.seed.y); octx.lineTo(R.seed.x + 20 * u, R.seed.y); octx.moveTo(R.seed.x, R.seed.y - 20 * u); octx.lineTo(R.seed.x, R.seed.y + 20 * u); octx.stroke();
+  }
+  if (R.manual.length) {
+    octx.strokeStyle = '#5ab0ff'; octx.lineWidth = 2 * u;
+    octx.beginPath(); R.manual.forEach((p, i) => i ? octx.lineTo(p.x, p.y) : octx.moveTo(p.x, p.y)); octx.stroke();
+    R.manual.forEach(p => dot(p, 4 * u, '#5ab0ff', '#000', u));
+  }
+  R.pending.forEach((p, i) => { dot(p, 8 * u, '#ffd23f88', '#ffd23f', u); label(String(i + 1), p.x + 8 * u, p.y - 22 * u, u, '#ffd23f'); });
+}
+
+function loop() {
+  if (R.dirty || (R.source === 'file' && !video.paused)) { R.dirty = false; draw(); }
+  requestAnimationFrame(loop);
+}
+
+// ---------- results UI ----------
+function renderResult() {
+  const res = R.result;
+  $('result').hidden = !res;
+  $('noResult').hidden = !!res || R.history.length > 0;
+  if (!res) return;
+  const n = R.tracks.length;
+  $('trackNav').hidden = n <= 1;
+  $('trackLabel').textContent = `Object ${R.trackIdx + 1} of ${n}`;
+  $('rRelease').textContent = fmtSpeed(res.releaseSpeed, res);
+  $('rScaleNote').textContent = res.units === 'm' ? `Scale from ${res.ppmSource}.` : 'No scale yet — showing pixels per second. Draw a line on the Scale tab to get real speeds.';
+  const zoneText = z => z.label + (z.m ? ` (${fmtDist(z.m.x, { units: 'm' })} across, ${fmtDist(z.m.y, { units: 'm' })} from far edge)` : '');
+  const tiles = [
+    ['Peak speed', fmtSpeed(res.peakSpeed, res)],
+    ['Average speed', fmtSpeed(res.avgSpeed, res)],
+    ['Speed at landing', fmtSpeed(res.landSpeed, res)],
+    ['Flight time', `${res.flightTime.toFixed(2)} s`],
+    ['Launch angle', `${res.launchAngle.toFixed(1)}°`],
+    ['Peak height (above release)', fmtDist(res.apexHeight, res)],
+    ['Horizontal distance', fmtDist(res.horizDist, res)],
+    ['Start zone', zoneText(res.zStart), 'go'],
+    [res.landingKind === 'bounce' ? 'Landing (bounce) zone' : res.landingKind === 'stop' ? 'Landing (stopped) zone' : 'Flight end zone', zoneText(res.zLand), 'stop'],
+    ['End zone (last seen)', zoneText(res.zEnd), 'info'],
+    ['Tracked points', `${res.points.length} (${res.manual ? 'manual' : 'auto'})`],
+  ];
+  $('stats').innerHTML = tiles.map(([k, v, c]) => `<div class="stat"><div class="k">${k}</div><div class="v ${c || ''}">${v}</div></div>`).join('');
+
+  const w = [];
+  if (res.units !== 'm') w.push('Speeds and distances are in pixels until you set a scale.');
+  else if (res.ppmSource.startsWith('the ball')) w.push('Scale is estimated from the ball’s apparent size; motion blur makes this rough. Draw a scale line for accuracy.');
+  if ((+S.fps || 30) < 50 && !res.manual) w.push(`Clip is ~${S.fps} fps. 60–240 fps (slow-mo) gives much better speeds for fast balls; set the slow-motion factor if needed.`);
+  if (R.autoMask && R.autoMask.frac > 0.001 && !res.manual) w.push(`Ignored ${(R.autoMask.frac * 100).toFixed(1)}% of the frame that kept moving all clip long (watermarks, tickers, crowd, flags).${S.isoView ? ' It’s tinted red on the video.' : ' Turn on “Show what the tracker sees” to view it.'}`);
+  if (res.points.length < 8) w.push('Only a few positions were tracked, so numbers may be off. Trim to the throw or use Manual tracking.');
+  w.push('Speeds are measured across the camera’s view. Film side-on to the throw, with the scale line at the same distance as the ball’s path.');
+  if (R.fh) w.push('Zones use the field you marked. The start point is in the air, so its field position is projected and approximate.');
+  $('warnings').innerHTML = w.map(t => `<li>${t}</li>`).join('');
+  drawChart(res);
+  drawMinimap(res);
+}
+
+function renderHistory() {
+  $('historyBox').hidden = !R.history.length;
+  $('history').innerHTML = R.history.slice(0, 30).map((h, i) =>
+    `<li><span>#${R.history.length - i} · ${h.when.toLocaleTimeString()}</span><span>${h.zones}</span><b>${h.speed}</b></li>`).join('');
+  $('noResult').hidden = true;
+}
+
+function setupCanvas(cv) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth || 300, h = +cv.getAttribute('height');
+  cv.width = w * dpr; cv.height = h * dpr;
+  cv.style.height = h + 'px';
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { g, w, h };
+}
+
+function drawChart(res) {
+  const { g, w, h } = setupCanvas($('chart'));
+  const S2 = res.series;
+  if (S2.length < 2) return;
+  const conv = res.units !== 'm' ? 1 : S.units === 'mph' ? 2.23694 : S.units === 'ms' ? 1 : 3.6;
+  const unit = res.units !== 'm' ? 'px/s' : S.units === 'mph' ? 'mph' : S.units === 'ms' ? 'm/s' : 'km/h';
+  const t0 = S2[0].t, t1 = S2[S2.length - 1].t;
+  const vmax = Math.max(...S2.map(p => p.v * conv), res.releaseSpeed * conv) * 1.15 || 1;
+  const L = 40, Rr = 10, T = 28, B = 24;
+  const X = t => L + (t - t0) / (t1 - t0 || 1) * (w - L - Rr);
+  const Y = v => h - B - v / vmax * (h - T - B);
+  g.font = font(12);
+  const P = pal();
+  g.strokeStyle = P.line; g.fillStyle = P.muted; g.lineWidth = 1;
+  for (let i = 0; i <= 3; i++) {
+    const v = vmax * i / 3, y = Y(v);
+    g.beginPath(); g.moveTo(L, y); g.lineTo(w - Rr, y); g.stroke();
+    g.fillText(Math.round(v), 0, y + 4);
+  }
+  g.fillText(unit, 0, 12);
+  g.fillText('0 s', L, h - 6);
+  const end = `${(t1 - t0).toFixed(2)} s`;
+  g.fillText(end, w - Rr - g.measureText(end).width, h - 6);
+  const line = (pts, color, width) => {
+    if (pts.length < 2) return;
+    g.strokeStyle = color; g.lineWidth = width; g.beginPath();
+    pts.forEach((p, i) => i ? g.lineTo(X(p.t), Y(p.v * conv)) : g.moveTo(X(p.t), Y(p.v * conv)));
+    g.stroke();
+  };
+  const flightN = S2.filter(p => p.inFlight).length;
+  line(S2.slice(flightN - 1), P.muted, 2);
+  line(S2.slice(0, flightN), P.ball, 3);
+  g.fillStyle = P.go;
+  g.beginPath(); g.arc(X(t0), Y(res.releaseSpeed * conv), 4, 0, Math.PI * 2); g.fill();
+  if (flightN < S2.length) {
+    g.strokeStyle = P.stop; g.setLineDash([3, 3]);
+    g.beginPath(); g.moveTo(X(S2[flightN - 1].t), T); g.lineTo(X(S2[flightN - 1].t), h - B); g.stroke(); g.setLineDash([]);
+  }
+}
+
+function drawMinimap(res) {
+  $('mapBox').hidden = !R.fh;
+  if (!R.fh) return;
+  const { g, w, h } = setupCanvas($('minimap'));
+  const fw = +S.fieldW || 1, fl = +S.fieldL || 1.6;
+  const pad = 22, sc = Math.min((w - 2 * pad) / fw, (h - 2 * pad) / fl);
+  const ox = (w - fw * sc) / 2, oy = (h - fl * sc) / 2;
+  const P = uv => ({ x: ox + uv.x * fw * sc, y: oy + uv.y * fl * sc });
+  const cols = +S.cols || 3, rows = +S.rows || 3;
+  const C = pal();
+  g.fillStyle = C.turf; g.fillRect(ox, oy, fw * sc, fl * sc);
+  if (res.zLand.c >= 0) { g.fillStyle = C.stop + '40'; g.fillRect(ox + res.zLand.c * fw * sc / cols, oy + res.zLand.r * fl * sc / rows, fw * sc / cols, fl * sc / rows); }
+  g.strokeStyle = C.ink + '40'; g.lineWidth = 1; g.beginPath();
+  for (let i = 1; i < cols; i++) { g.moveTo(ox + i * fw * sc / cols, oy); g.lineTo(ox + i * fw * sc / cols, oy + fl * sc); }
+  for (let j = 1; j < rows; j++) { g.moveTo(ox, oy + j * fl * sc / rows); g.lineTo(ox + fw * sc, oy + j * fl * sc / rows); }
+  g.stroke();
+  g.strokeStyle = C.ink + 'aa'; g.strokeRect(ox, oy, fw * sc, fl * sc);
+  g.fillStyle = C.muted; g.font = font(12);
+  g.fillText('far', ox, oy - 6); g.fillText('near', ox, oy + fl * sc + 14);
+  if (+S.fieldW && +S.fieldL) { const t = `${S.fieldW} × ${S.fieldL} m`; g.fillText(t, ox + fw * sc - g.measureText(t).width, oy - 6); }
+  const mark = (z, color, hollow) => {
+    if (!z.uv) return;
+    const p = P({ x: Math.max(-0.05, Math.min(1.05, z.uv.x)), y: Math.max(-0.05, Math.min(1.05, z.uv.y)) });
+    g.beginPath(); g.arc(p.x, p.y, 6, 0, Math.PI * 2);
+    if (hollow) { g.strokeStyle = color; g.lineWidth = 2; g.stroke(); } else { g.fillStyle = color; g.fill(); }
+  };
+  mark(res.zStart, C.go, true);
+  mark(res.zEnd, C.info, false);
+  mark(res.zLand, C.stop, false);
+}
+
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+function exportCsv() {
+  const res = R.result; if (!res) return;
+  const k = res.units === 'm' ? 1 : 1;
+  const rows = [['t_s', 'x_px', 'y_px', `speed_${res.units === 'm' ? 'm_s' : 'px_s'}`, 'phase', 'zone', 'field_x_m', 'field_y_m']];
+  res.points.forEach((p, i) => {
+    const z = zoneOf(p), sp = res.series[i];
+    rows.push([(p.t - res.points[0].t).toFixed(4), p.x.toFixed(1), p.y.toFixed(1), (sp.v * k).toFixed(3), sp.inFlight ? 'flight' : 'after-landing', z.label.split(' ')[0], z.m ? z.m.x.toFixed(2) : '', z.m ? z.m.y.toFixed(2) : '']);
+  });
+  download('throw.csv', rows.map(r => r.join(',')).join('\n'), 'text/csv');
+}
+
+function exportJson() {
+  const res = R.result; if (!res) return;
+  const out = {
+    units: res.units === 'm' ? 'm, m/s' : 'px, px/s', scaleSource: res.ppmSource,
+    releaseSpeed: res.releaseSpeed, peakSpeed: res.peakSpeed, avgSpeed: res.avgSpeed, landingSpeed: res.landSpeed,
+    flightTime_s: res.flightTime, launchAngle_deg: res.launchAngle, apexHeight: res.apexHeight, horizontalDistance: res.horizDist,
+    startZone: res.zStart.label, landingZone: res.zLand.label, landingKind: res.landingKind, endZone: res.zEnd.label,
+    landingField_m: res.zLand.m || null,
+    points: res.points.map(p => ({ t: p.t, x: p.x, y: p.y })),
+  };
+  download('throw.json', JSON.stringify(out, null, 2), 'application/json');
+}
+
+// ---------- tabs, inputs ----------
+function switchTab(name) {
+  R.tab = name;
+  const sim = name === 'sim';
+  if (!sim) R.lastTab = name;
+  $('measure').hidden = sim;
+  document.querySelectorAll('#modeNav button').forEach(b => {
+    const on = (b.dataset.mode === 'sim') === sim;
+    b.classList.toggle('on', on);
+    if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  if (sim && R.source === 'file' && !R.analyzing) video.pause();
+  if (!sim) layoutStage();
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  document.querySelectorAll('.panel').forEach(p => { p.hidden = p.dataset.panel !== name; });
+  if (name === 'results' && R.result) renderResult();
+  if (name === 'sim') refreshSim();
+  setDirty();
+}
+
+function updateTrackLabels() {
+  $('seedState').textContent = R.seed ? `✓ at ${R.seed.mt.toFixed(2)}s` : '';
+  $('trimState').textContent = (R.trimA != null || R.trimB != null) ? `${(R.trimA ?? 0).toFixed(2)}s → ${R.trimB != null ? R.trimB.toFixed(2) + 's' : 'end'}` : '';
+  $('manualState').textContent = R.manual.length ? `${R.manual.length} taps` : '';
+  const n = (S.ignore || []).length;
+  $('ignoreState').textContent = n ? `${n} area${n > 1 ? 's' : ''} ignored` : '';
+}
+
+function syncInputs() {
+  $('presetSel').value = S.preset;
+  $('diamInput').value = S.diam || '';
+  $('ballisticChk').checked = !!S.ballistic;
+  $('slowInput').value = S.slow;
+  $('fpsInput').value = S.fps;
+  $('threshInput').value = S.thresh; $('threshVal').textContent = S.thresh;
+  $('maxSizeInput').value = S.maxSize; $('maxSizeVal').textContent = S.maxSize + '%';
+  $('resSel').value = S.res;
+  $('scaleLen').value = S.scaleLen; $('lenUnit').value = S.lenUnit;
+  $('fieldW').value = S.fieldW; $('fieldL').value = S.fieldL;
+  $('zoneCols').value = S.cols; $('zoneRows').value = S.rows;
+  document.querySelectorAll('#unitSeg button').forEach(b => b.classList.toggle('on', b.dataset.unit === S.units));
+  updateCalibLabels();
+}
+
+function bind(id, key, parse = v => v, after = computeResult) {
+  $(id).addEventListener('input', e => {
+    S[key] = parse(e.target.type === 'checkbox' ? e.target.checked : e.target.value);
+    save();
+    syncInputs();
+    if (after) after();
+  });
+}
+
+function setMode(mode) {
+  if (!R.vw) { flash('Load a video or open the camera first.'); return; }
+  setManual(false);
+  R.mode = mode; R.pending = [];
+  video.pause();
+  if (mode === 'scale') banner('Tap one end of the known distance.');
+  if (mode === 'field') banner(`Tap corner 1 of 4: ${CORNER_NAMES[0]}.`);
+  if (mode === 'seed') banner('Tap the ball.');
+  if (mode === 'ignore') banner('Tap one corner of the area to ignore (watermark, scoreboard, crowd…).');
+  setDirty();
+}
+
+function onTap(p) {
+  const mode = R.mode;
+  if (mode === 'scale') {
+    R.pending.push(p);
+    if (R.pending.length === 1) banner('Now tap the other end.');
+    else {
+      S.scale = R.pending.map(toNorm); R.pending = []; R.mode = 'none'; banner('');
+      save(); updateCalibLabels(); computeResult();
+    }
+  } else if (mode === 'field') {
+    R.pending.push(p);
+    if (R.pending.length < 4) banner(`Tap corner ${R.pending.length + 1} of 4: ${CORNER_NAMES[R.pending.length]}.`);
+    else {
+      S.field = R.pending.map(toNorm); R.pending = []; R.mode = 'none'; banner('');
+      save(); updateFieldCache(); computeResult();
+    }
+  } else if (mode === 'ignore') {
+    R.pending.push(p);
+    if (R.pending.length === 1) banner('Now tap the opposite corner.');
+    else {
+      const [a, b] = R.pending.map(toNorm);
+      S.ignore = [...(S.ignore || []), { x0: a.x, y0: a.y, x1: b.x, y1: b.y }];
+      R.pending = []; R.mode = 'none'; banner('');
+      save(); updateTrackLabels();
+    }
+  } else if (mode === 'seed') {
+    R.seed = { mt: R.source === 'file' ? video.currentTime : 0, x: p.x, y: p.y };
+    R.mode = 'none'; banner(''); updateTrackLabels();
+  } else if (mode === 'manual') {
+    R.manual.push({ mt: video.currentTime, x: p.x, y: p.y, size: 0 });
+    updateTrackLabels();
+    stepFrame(1);
+  }
+  setDirty();
+}
+
+function toVideo(e) {
+  const r = stage.getBoundingClientRect();
+  return { x: (e.clientX - r.left) / r.width * R.vw, y: (e.clientY - r.top) / r.height * R.vh };
+}
+
+function hitHandle(p) {
+  if (R.tab !== 'calib') return null;
+  const tol = 24 * R.vw / stage.getBoundingClientRect().width;
+  const cands = [];
+  (S.scale || []).forEach((n, i) => cands.push({ list: 'scale', i, d: dist(toPx(n), p) }));
+  (S.field || []).forEach((n, i) => cands.push({ list: 'field', i, d: dist(toPx(n), p) }));
+  const best = cands.sort((a, b) => a.d - b.d)[0];
+  return best && best.d < tol ? best : null;
+}
+
+stage.addEventListener('pointerdown', e => {
+  if (!R.vw) return;
+  const p = toVideo(e);
+  if (R.mode === 'none') {
+    const h = hitHandle(p);
+    if (h) { R.drag = h; stage.setPointerCapture(e.pointerId); return; }
+  }
+  if (R.mode !== 'none') onTap(p);
+});
+stage.addEventListener('pointermove', e => {
+  if (!R.drag) return;
+  S[R.drag.list][R.drag.i] = toNorm(toVideo(e));
+  if (R.drag.list === 'field') updateFieldCache(); else updateCalibLabels();
+  setDirty();
+});
+const endDrag = () => { if (R.drag) { R.drag = null; save(); computeResult(); } };
+stage.addEventListener('pointerup', endDrag);
+stage.addEventListener('pointercancel', endDrag);
+
+// ---------- wiring ----------
+$('presetSel').innerHTML = PRESETS.map(([id, name]) => `<option value="${id}">${name}</option>`).join('');
+$('presetSel').addEventListener('change', e => {
+  const p = PRESETS.find(x => x[0] === e.target.value);
+  S.preset = p[0]; S.diam = p[2]; S.ballistic = p[3];
+  save(); syncInputs(); computeResult();
+});
+bind('diamInput', 'diam', v => +v || 0);
+bind('ballisticChk', 'ballistic', v => !!v);
+bind('slowInput', 'slow', v => Math.max(1, +v || 1), () => { R.tracks.forEach(t => { if (R.source === 'file') t.slow = S.slow; }); computeResult(); });
+bind('fpsInput', 'fps', v => Math.max(1, +v || 30), null);
+bind('threshInput', 'thresh', v => +v, null);
+bind('maxSizeInput', 'maxSize', v => +v, null);
+bind('resSel', 'res', v => +v, null);
+bind('scaleLen', 'scaleLen', v => +v || 0);
+bind('lenUnit', 'lenUnit');
+bind('fieldW', 'fieldW', v => v === '' ? '' : +v, () => { setDirty(); computeResult(); });
+bind('fieldL', 'fieldL', v => v === '' ? '' : +v, () => { setDirty(); computeResult(); });
+bind('zoneCols', 'cols', v => Math.max(1, Math.min(12, +v || 3)), () => { setDirty(); computeResult(); });
+bind('zoneRows', 'rows', v => Math.max(1, Math.min(12, +v || 3)), () => { setDirty(); computeResult(); });
+
+$('lenChips').innerHTML = LEN_CHIPS.map(([n, m]) => `<button data-m="${m}">${n} · ${m} m</button>`).join('');
+$('lenChips').addEventListener('click', e => {
+  const m = e.target.dataset.m; if (!m) return;
+  S.scaleLen = +m; S.lenUnit = 'm'; save(); syncInputs(); computeResult();
+});
+
+document.querySelectorAll('#unitSeg button').forEach(b => b.addEventListener('click', () => {
+  S.units = b.dataset.unit; save(); syncInputs(); renderResult(); renderHistory(); setDirty();
+}));
+document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+document.querySelectorAll('#modeNav button').forEach(b => b.addEventListener('click', () => { switchTab(b.dataset.mode === 'sim' ? 'sim' : R.lastTab); window.scrollTo(0, 0); }));
+$('btnToSim').addEventListener('click', () => { switchTab('sim'); simFromVideo(); window.scrollTo(0, 0); });
+
+$('btnCamera').addEventListener('click', startCamera);
+$('fileInput').addEventListener('change', e => { const f = e.target.files[0]; if (f) { loadSrc(URL.createObjectURL(f)); switchTab('track'); } e.target.value = ''; });
+$('btnLink').addEventListener('click', () => { $('linkForm').hidden = !$('linkForm').hidden; if (!$('linkForm').hidden) $('linkInput').focus(); });
+$('btnDemo').addEventListener('click', makeDemo);
+$('linkForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const url = $('linkInput').value.trim();
+  if (!url) return;
+  banner('Fetching video link…');
+  try {
+    const r = await fetch('/api/resolve?url=' + encodeURIComponent(url));
+    const j = await r.json();
+    banner('');
+    if (!j.ok) { flash(j.error || 'Couldn’t load that link.', 10000); return; }
+    loadSrc(j.src);
+    $('linkForm').hidden = true;
+    switchTab('track');
+  } catch {
+    // No local server (opened as a file?) — try loading directly; frames are readable only if the host allows CORS.
+    banner('');
+    loadSrc(url, true);
+  }
+});
+
+$('btnPlay').addEventListener('click', () => { if (video.paused) { video.playbackRate = S.rate; video.play(); } else video.pause(); });
+video.addEventListener('play', () => { $('btnPlay').classList.add('playing'); $('btnPlay').setAttribute('aria-label', 'Pause'); });
+video.addEventListener('pause', () => { $('btnPlay').classList.remove('playing'); $('btnPlay').setAttribute('aria-label', 'Play'); setDirty(); });
+$('btnPrev').addEventListener('click', () => stepFrame(-1));
+$('btnNext').addEventListener('click', () => stepFrame(1));
+const syncRate = () => document.querySelectorAll('#rateSeg button').forEach(b => b.classList.toggle('on', +b.dataset.r === S.rate));
+$('rateSeg').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  S.rate = +b.dataset.r; save(); syncRate();
+  if (!R.analyzing) video.playbackRate = S.rate;
+});
+syncRate();
+const bindChk = (id, key, after) => {
+  $(id).checked = !!S[key];
+  $(id).addEventListener('change', e => { S[key] = e.target.checked; save(); if (after) after(); setDirty(); });
+};
+bindChk('isoChk', 'isoView', () => { if (!S.isoView) R.isoImage = null; });
+bindChk('stabChk', 'stabilize');
+bindChk('autoChk', 'autoTrack');
+$('btnIgnore').addEventListener('click', () => setMode('ignore'));
+$('btnClearIgnore').addEventListener('click', () => { S.ignore = []; save(); updateTrackLabels(); setDirty(); });
+let scrubbing = false;
+$('scrub').addEventListener('input', e => { scrubbing = true; if (video.duration) video.currentTime = e.target.value / 1000 * video.duration; });
+$('scrub').addEventListener('change', () => { scrubbing = false; });
+const onTime = () => {
+  if (R.source !== 'file') return;
+  $('timeLabel').textContent = video.currentTime.toFixed(2) + 's';
+  if (!scrubbing && isFinite(video.duration) && video.duration) $('scrub').value = Math.round(video.currentTime / video.duration * 1000);
+  setDirty();
+};
+video.addEventListener('timeupdate', onTime);
+video.addEventListener('seeked', onTime);
+
+$('btnScale').addEventListener('click', () => setMode('scale'));
+$('btnField').addEventListener('click', () => setMode('field'));
+$('btnClearCal').addEventListener('click', () => { S.scale = null; S.field = null; save(); updateFieldCache(); computeResult(); setDirty(); });
+$('btnSeed').addEventListener('click', () => setMode('seed'));
+$('btnTrimA').addEventListener('click', () => { R.trimA = video.currentTime; if (R.trimB != null && R.trimB <= R.trimA) R.trimB = null; updateTrackLabels(); });
+$('btnTrimB').addEventListener('click', () => { R.trimB = video.currentTime; if (R.trimA != null && R.trimA >= R.trimB) R.trimA = null; updateTrackLabels(); });
+$('btnAnalyze').addEventListener('click', analyze);
+$('btnCancel').addEventListener('click', () => { R.cancel = true; });
+$('btnManual').addEventListener('click', () => setManual(R.mode !== 'manual'));
+$('btnUndo').addEventListener('click', async () => {
+  const p = R.manual.pop();
+  if (p) await seekTo(p.mt);
+  updateTrackLabels(); setDirty();
+});
+$('btnManualDone').addEventListener('click', () => {
+  if (R.manual.length < 3) { flash('Tap the ball on at least 3 frames (6+ is better).'); return; }
+  setManual(false);
+  R.tracks = [{ pts: [...R.manual].sort((a, b) => a.mt - b.mt), slow: S.slow, manual: true, score: 1 }];
+  R.trackIdx = 0;
+  computeResult();
+  switchTab('results');
+});
+$('btnTrackPrev').addEventListener('click', () => { if (R.tracks.length) { R.trackIdx = (R.trackIdx - 1 + R.tracks.length) % R.tracks.length; computeResult(); } });
+$('btnTrackNext').addEventListener('click', () => { if (R.tracks.length) { R.trackIdx = (R.trackIdx + 1) % R.tracks.length; computeResult(); } });
+$('btnCsv').addEventListener('click', exportCsv);
+$('btnJson').addEventListener('click', exportJson);
+$('btnLive').addEventListener('click', () => (R.live ? stopLive() : startLive()));
+$('btnRecord').addEventListener('click', toggleRecord);
+$('btnFlip').addEventListener('click', () => { R.facing = R.facing === 'environment' ? 'user' : 'environment'; startCamera(); });
+window.addEventListener('resize', () => { layoutStage(); if (R.result) renderResult(); });
+
+// "Open on your phone" card when viewed on the computer; camera hint when not on HTTPS.
+(async () => {
+  let info = null;
+  try { info = await (await fetch('/api/info')).json(); } catch { }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  const urls = info ? info.ips.map(ip => `https://${ip}:${info.httpsPort}`) : [];
+  if (info && local && urls.length) {
+    $('phoneCard').hidden = false;
+    $('phoneLinks').innerHTML = urls.map(u => `<a href="${u}">${u}</a>`).join('');
+    const tryQr = () => {
+      if (window.QRCode) new window.QRCode($('qr'), { text: urls[0], width: 96, height: 96, correctLevel: window.QRCode.CorrectLevel.M });
+      else setTimeout(tryQr, 500);
+    };
+    tryQr();
+  }
+  if (!window.isSecureContext) {
+    $('secureWarn').hidden = false;
+    $('secureWarn').innerHTML = `Camera needs the secure address${urls.length ? `: <a href="${urls[0]}">${urls[0]}</a>` : ' (https://…:8443)'}. Upload and links work here.`;
+  }
+})();
+
+window.throwTracker = { S, R }; // handy for debugging from the console
+
+syncInputs();
+layoutStage();
+loop();
+onThemeChange(() => { if (R.result) renderResult(); });
+initSim({
+  getTracked: () => R.result,
+  getVideo: () => (R.source === 'file' && isFinite(video.duration) && video.duration > 0 ? { duration: video.duration } : null),
+  getPreset: () => S.preset,
+  getSpeedUnit: () => S.units,
+});

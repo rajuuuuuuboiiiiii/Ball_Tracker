@@ -1,0 +1,5 @@
+tools/
+*.log
+.claude/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,64 @@
+# Throw Tracker
+
+Measures the speed, trajectory, landing spot, and start/end zones of a thrown, bowled, or kicked object (cricket ball, baseball, football, vortex, frisbee, and more) from your phone's camera, an uploaded video, or a video link.
+
+## Run it
+
+1. Double-click `start.bat` (Windows; nothing to install).
+2. On the computer, open http://localhost:8080. A QR code there opens the app on your phone.
+3. On the phone (same Wi-Fi), open the `https://<your-PC-IP>:8443` address and accept the certificate warning. The certificate is self-made, and phones need HTTPS for camera access.
+
+If the phone can't connect, allow PowerShell through Windows Firewall, or run `start.bat` once as administrator (it adds a rule).
+
+**YouTube, Instagram, and TikTok links:** run `winget install yt-dlp` and restart. Direct .mp4/.webm/.mov links and Dropbox/Google Drive share links work without it.
+
+## Getting accurate numbers
+
+- **Film side-on** to the throw, with the phone **held still** (a tripod or something to lean it on).
+- **Use a higher frame rate.** 60 fps is good and 120–240 fps slow-mo is best. For slow-mo, set *Slow-motion factor* (for example, 240 fps played back at 30 = 8).
+- **Scale → Draw line** over a known distance in the plane of the throw, such as pitch length or two cones. Without it, the app guesses the scale from the ball's size (rough), or reports pixels.
+- **Scale → Mark 4 corners** of a ground rectangle to get field zones, a top-down view, and landing coordinates in metres.
+- If auto-tracking picks the wrong thing: tap the ball first, trim to the throw, adjust *Motion sensitivity*, or use *Track it by hand*.
+
+## Auto-tracking
+
+Every clip you upload, link or record is auto-tracked as soon as it loads (you can switch this off under the video).
+
+- **Camera shake / panning:** each frame's camera motion is measured to sub-pixel accuracy and cancelled before looking for movement.
+- **Watermarks, scrolling tickers, scoreboards, clocks, flags, crowds:** spots that keep moving in the same place for the whole clip are found and ignored automatically. You can also draw your own *ignore areas* on the Track tab.
+- **Show what the tracker sees:** while tracking, this shows only the moving pixels (yellow) and the ignored areas (red). Afterwards it dims everything except a spotlight on the ball.
+- **Clip speed:** 0.05× to 4×, under the video. It only affects the clip.
+
+## Simulate
+
+Throw any object anywhere and see how the air changes its flight.
+
+- **Throw speed:** the simulator has its own speed, separate from anything measured in a video. Type one, drag the slider, pick a typical speed for the object, or press *Generate speed* for a random one between two limits you set. *From my video* switches to the speed and angle of your tracked throw, and *Custom speed* switches back to yours. The typical speeds are rough guides.
+- **Flight replay:** play the simulated flight on the graph at any speed from 0.01× to 50×, or drag through it. This is separate from the clip speed.
+- **Place & weather:** search any city, stadium or country, or use your location. Live temperature, humidity, station pressure and wind come from Open-Meteo (free, no key; needs internet on the phone).
+- **Altitude meter:** −1000 m to 9000 m (drag the meter or the slider). Pressure follows the barometric formula, and the air can cool 6.5 °C per km.
+- **Time of day:** uses the hourly forecast for that place (or a typical daily cycle if you typed the values yourself).
+- **Physics:** m·dv/dt = −½ρC_dA|v−w|(v−w) − mg + Magnus spin force + rain/snow impacts (+ lift for discs), solved with RK4.
+- **Spin:** rpm plus type (backspin, topspin, curve left/right, spiral, custom axis). The Magnus coefficient comes from the spin factor S = rω/v, and spin slowly fades. A *typical spin* button fills in values per object.
+- **Rain & snow:** live from the forecast or typed in. Falling water takes momentum from the ball, and a soaked ball gets heavier. Air density comes from temperature, pressure and humidity. Gravity depends on latitude and altitude.
+- **Outputs:**
+  - Total distance through the air, landing distance and highest point, in any unit.
+  - Launch, max, min and landing speeds, launch and impact angles, drift, and energy lost to drag.
+  - Graphs of path, height, speed and drag.
+  - The equations with your numbers, a fitted y(x) equation, and the no-air parabola.
+- **Height at time t:** enter any t from 0 to your video's length (or the flight time if no video is loaded). With a tracked throw it also shows the height measured from the video.
+- **Why it matters / what if:** shows how much each condition adds or removes, with explanations, plus comparisons with 20+ scenarios (Dead Sea, Denver, Mexico City, La Paz, Everest, Antarctica, headwind/tailwind, 5 am vs 3 pm, the Moon, Mars…).
+
+## Files
+
+- `server/server.ps1` is the HTTPS LAN server and video-link proxy (PowerShell + inline C#).
+- `public/tracker.js` does motion detection, blob finding, and frame-to-frame tracking.
+- `public/analysis.js` handles curve fitting, speeds, landing/bounce detection, and the field homography.
+- `public/sim.js` contains the atmosphere model (density, pressure, gravity) and the drag/lift flight integrator.
+- `public/simui.js` is the Simulate screen: throw speed, replay, weather, altitude meter, graphs, equations, the t-query and the what-ifs.
+- `public/style.css` and `public/theme.js` hold the design. Light and dark follow the device.
+- `public/app.js` is the Measure screen: camera, live radar, recording, calibration, results, and export.
+
+## Credits
+
+The interface was designed with guidance from [taste-skill](https://github.com/leonxlnx/taste-skill). The typeface is Instrument Sans, under the SIL Open Font License (`public/fonts/OFL.txt`). Weather and place search come from [Open-Meteo](https://open-meteo.com).
