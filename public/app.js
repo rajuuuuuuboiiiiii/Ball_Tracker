@@ -1,5 +1,5 @@
 import { Tracker, splitAtJumps } from './tracker.js';
-import { analyzeTrack, scoreTrack, trimLeadIn, homography, applyH, localVelocities } from './analysis.js';
+import { analyzeTrack, scoreTrack, trimLeadIn, homography, applyH, localVelocities, polyfit } from './analysis.js';
 import { splitAtBat, findPlays, offTheBat } from './batting.js';
 import { demo } from './demo.js';
 import { initSim, refreshSim, simFromVideo, carryFrom } from './simui.js';
@@ -20,7 +20,13 @@ const PRESETS = [
   ['volleyball', 'Volleyball', 21, true], ['golf', 'Golf ball', 4.3, true], ['vortex', 'Vortex / howler', 0, true],
   ['frisbee', 'Frisbee / disc', 0, false], ['other', 'Other object', 0, true],
 ];
-const LEN_CHIPS = [['Cricket pitch', 20.12], ['Mound to plate', 18.44], ['Base path', 27.43], ['Penalty spot', 11], ['10 yards', 9.144], ['Hoop height', 3.05], ['Baseline to net', 11.89]];
+// Games where the ball gets hit with a bat, and the words each one uses. len: pitch length in metres.
+const BAT_GAMES = {
+  cricket: { threw: 'Bowled', part: 'Delivery', noun: 'delivery', by: 'bowler', bounced: 'Pitched', len: 20.12 },
+  baseball: { threw: 'Pitched', part: 'Pitch', noun: 'pitch', by: 'pitcher', bounced: 'Bounced', len: 18.44 },
+  softball: { threw: 'Pitched', part: 'Pitch', noun: 'pitch', by: 'pitcher', bounced: 'Bounced', len: 13.11 },
+};
+const LEN_CHIPS = [['Cricket pitch', 20.12], ['Baseball mound to plate', 18.44], ['Softball circle to plate', 13.11], ['Base path', 27.43], ['Penalty spot', 11], ['10 yards', 9.144], ['Hoop height', 3.05], ['Baseline to net', 11.89]];
 const LEN_TO_M = { m: 1, ft: 0.3048, yd: 0.9144 };
 const UNIT = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }];
 const CORNER_NAMES = ['far-left', 'far-right', 'near-right', 'near-left'];
@@ -37,7 +43,7 @@ const R = {
   seed: null, trimA: null, trimB: null, manual: [], tracks: [], trackIdx: 0, result: null, fh: null,
   analyzing: false, cancel: false, live: false, liveActive: [], recorder: null, history: [], dirty: true, tab: 'setup',
   hudHold: 0, lastTab: 'setup',
-  raw: null, hitMark: null, part: 'hit', play: null, recent: [], // cricket: see batting.js
+  raw: null, hitMark: null, part: 'hit', play: null, recent: [], // hits off the bat: see batting.js
 };
 
 try { Object.assign(S, JSON.parse(localStorage.getItem('throwTracker') || '{}')); } catch { }
@@ -50,7 +56,8 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : 0; };
 const lenMeters = () => (+S.scaleLen || 0) * LEN_TO_M[S.lenUnit];
 const setDirty = () => { R.dirty = true; };
-const batting = () => S.preset === 'cricket' && S.batting;
+const game = () => BAT_GAMES[S.preset] || BAT_GAMES.cricket;
+const batting = () => S.preset in BAT_GAMES && S.batting;
 
 function fmtSpeed(mps, res) {
   if (!res || res.units !== 'm') return `${Math.round(mps)} px/s`;
@@ -350,7 +357,7 @@ async function analyze() {
   } else switchTab('results');
 }
 
-// Turn what the tracker followed into a ranked list of objects. In cricket, a delivery and the hit
+// Turn what the tracker followed into a ranked list of objects. When a bat is involved, a delivery and the hit
 // that came off it become one entry: {pts, ball, hit, contact}.
 function buildTracks() {
   const raw = R.raw;
@@ -388,7 +395,7 @@ const playTrack = (p, slow, manual) => ({
   score: scoreTrack(p.hit) + (p.ball ? scoreTrack(p.ball) : 0),
 });
 
-// Where the ground is in the picture, in px down: where the ball pitched, or else a level scale
+// Where the ground is in the picture, in px down: where the ball bounced, or else a level scale
 // line drawn below the bat. Null if neither tells us.
 function groundY(ball, contact) {
   if (ball && ball.landingKind === 'bounce') return ball.land.y;
@@ -413,12 +420,16 @@ function finishHit(res, tr, ball) {
   res.contactHeight = h != null && h >= 0 && h < 3 ? h : null;
   res.back = ball ? Math.sign(v.x) !== Math.sign(ball.land.x - ball.start.x) : null;
   // The ball often leaves the picture first, so work out where it would have come down.
-  res.carry = res.units === 'm' && res.landingKind === 'end' ? carryFrom(res.releaseSpeed, res.launchAngle, res.contactHeight ?? 0.8) : null;
+  res.carry = res.units === 'm' && res.landingKind === 'end' ? carryFrom(S.preset, res.releaseSpeed, res.launchAngle, res.contactHeight ?? 0.8) : null;
 }
 function finishBall(res, tr) {
-  const k = res.ppm ? 1 / res.ppm : 1, slow = tr.slow || 1, last = tr.ball.slice(-5).map(p => ({ ...p, t: p.mt / slow }));
-  const v = localVelocities(last, 5).pop();
+  const k = res.ppm ? 1 / res.ppm : 1, slow = tr.slow || 1;
+  // Speed at the bat: the last stretch after any bounce, long enough to even out jitter.
+  const since = tr.ball.filter(p => res.landingKind !== 'bounce' || p.mt / slow >= res.land.t);
+  const last = since.slice(-Math.max(5, Math.min(12, since.length >> 1))), ts = last.map(p => p.mt / slow);
+  const v = { x: polyfit(ts, last.map(p => p.x), 1).d(0), y: polyfit(ts, last.map(p => p.y), 1).d(0) };
   res.part = 'ball';
+  res.threw = game().threw;
   res.batSpeed = Math.hypot(v.x, v.y) * k;
   res.toBat = tr.contact.mt / slow - res.start.t;
   res.pitched = res.landingKind === 'bounce' ? Math.abs(res.land.x - tr.contact.x) * k : null;
@@ -567,10 +578,10 @@ function liveHit(parts, sc, big) {
   if (!R.play || !R.play.ball) return false;
   const { ball, hit } = R.play, [a, b] = [play.ball[0].mt, play.ball[play.ball.length - 1].mt];
   R.history = R.history.filter(h => !(h.at >= a - 0.5 && h.at <= b));
-  R.history.unshift({ when: new Date(), at: a, speed: fmtSpeed(hit.releaseSpeed, hit), zones: `hit, bowled ${fmtSpeed(ball.releaseSpeed, ball)}` });
+  R.history.unshift({ when: new Date(), at: a, speed: fmtSpeed(hit.releaseSpeed, hit), zones: `hit, ${game().threw.toLowerCase()} ${fmtSpeed(ball.releaseSpeed, ball)}` });
   renderHistory();
   $('hudSpeed').textContent = fmtSpeed(hit.releaseSpeed, hit);
-  $('hudSub').textContent = `off the bat, bowled ${fmtSpeed(ball.releaseSpeed, ball)}`;
+  $('hudSub').textContent = `off the bat, ${game().threw.toLowerCase()} ${fmtSpeed(ball.releaseSpeed, ball)}`;
   R.hudHold = performance.now() + 3000;
   return true;
 }
@@ -662,7 +673,7 @@ function toggleRecord() {
 // ---------- demo clip (known speed) ----------
 async function makeDemo(kind) {
   if (typeof MediaRecorder === 'undefined') { flash('This browser can’t generate the demo clip.'); return; }
-  const d = demo(kind);
+  const d = demo(kind, S.preset);
   const c = document.createElement('canvas'); c.width = d.W; c.height = d.H;
   const x = c.getContext('2d'), scene = t => d.draw(x, t);
   scene(0);
@@ -847,8 +858,8 @@ function drawPlay(u) {
   if (ball) {
     drawPath(ball, u, '#5ab0ff');
     dot(ball.start, 6 * u, '#5ab0ff', '#000', u);
-    label(`Bowled ${fmtSpeed(ball.releaseSpeed, ball)}`, ball.start.x - 60 * u, ball.start.y + 12 * u, u, '#5ab0ff');
-    if (ball.landingKind === 'bounce') { drawLanding(ball, u); label('Pitched', ball.land.x - 26 * u, ball.land.y + 10 * u, u, '#ff5a5f'); }
+    label(`${game().threw} ${fmtSpeed(ball.releaseSpeed, ball)}`, ball.start.x - 60 * u, ball.start.y + 12 * u, u, '#5ab0ff');
+    if (ball.landingKind === 'bounce') { drawLanding(ball, u); label(game().bounced, ball.land.x - 26 * u, ball.land.y + 10 * u, u, '#ff5a5f'); }
   }
   drawPath(hit, u, '#ffd23f');
   drawLanding(hit, u);
@@ -912,15 +923,15 @@ function loop() {
 // ---------- results UI ----------
 // Readings for one half of a delivery and hit.
 function playTiles(res, zoneText) {
-  const tilt = a => `${Math.abs(a).toFixed(1)}° ${a >= 0 ? 'up' : 'down'}`, bounced = res.landingKind === 'bounce', { ball } = R.play;
+  const tilt = a => `${Math.abs(a).toFixed(1)}° ${a >= 0 ? 'up' : 'down'}`, bounced = res.landingKind === 'bounce', { ball } = R.play, G = game();
   const points = ['Tracked points', `${res.points.length} (${res.manual ? 'manual' : 'auto'})`];
   if (res.part === 'ball') return [
     ['Release speed', fmtSpeed(res.releaseSpeed, res)],
     ['Speed reaching the bat', fmtSpeed(res.batSpeed, res)],
     ['Hand to bat', `${res.toBat.toFixed(2)} s`],
     ['Release angle', tilt(res.launchAngle)],
-    ['Pitched', res.pitched != null ? `${fmtDist(res.pitched, res)} in front of the bat` : 'didn’t bounce'],
-    ...(bounced ? [['Pitched in zone', zoneText(res.zLand), 'stop']] : []),
+    ...(res.pitched != null || S.preset === 'cricket' ? [[G.bounced, res.pitched != null ? `${fmtDist(res.pitched, res)} in front of the bat` : 'didn’t bounce']] : []),
+    ...(bounced ? [[`${G.bounced} in zone`, zoneText(res.zLand), 'stop']] : []),
     ['Released from zone', zoneText(res.zStart), 'go'],
     points,
   ];
@@ -928,7 +939,7 @@ function playTiles(res, zoneText) {
     ['Speed off the bat', fmtSpeed(res.releaseSpeed, res)],
     ...(ball ? [['Compared with the ball coming in', `${(res.releaseSpeed / (ball.batSpeed || 1)).toFixed(2)}×`]] : []),
     ['Angle off the bat', tilt(res.launchAngle)],
-    ...(res.back != null ? [['Direction', res.back ? 'back towards the bowler' : 'on behind the batter']] : []),
+    ...(res.back != null ? [['Direction', res.back ? `back towards the ${G.by}` : 'on behind the batter']] : []),
     ['Height where it was hit', res.contactHeight != null ? fmtDist(res.contactHeight, res) : 'not known'],
     ['Highest seen above the bat', fmtDist(res.apexHeight, res)],
     [bounced ? 'Distance to first bounce' : 'Distance when last seen', fmtDist(res.horizDist, res)],
@@ -949,10 +960,11 @@ function renderResult() {
   $('trackNav').hidden = n <= 1;
   $('trackLabel').textContent = `Object ${R.trackIdx + 1} of ${n}`;
   const play = R.play, b = play && play.ball, fast = r => `<span>${fmtSpeed(r.releaseSpeed, r)}</span>`;
-  $('verdict').innerHTML = !play ? `Released at ${fast(res)}` : b ? `Bowled at ${fast(b)}, hit at ${fast(play.hit)}` : `Hit at ${fast(play.hit)}`;
+  $('verdict').innerHTML = !play ? `Released at ${fast(res)}` : b ? `${game().threw} at ${fast(b)}, hit at ${fast(play.hit)}` : `Hit at ${fast(play.hit)}`;
   $('partSeg').hidden = !b;
+  $('partSeg').firstElementChild.textContent = game().part;
   $('partSeg').querySelectorAll('button').forEach(x => { const on = x.dataset.part === res.part; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
-  $('btnToSim').textContent = `Simulate this ${res.part === 'hit' ? 'hit' : res.part === 'ball' ? 'delivery' : 'throw'}`;
+  $('btnToSim').textContent = `Simulate this ${res.part === 'hit' ? 'hit' : res.part === 'ball' ? game().noun : 'throw'}`;
   $('rScaleNote').textContent = res.units === 'm' ? `Scale from ${res.ppmSource}.` : 'There’s no scale yet, so this is in pixels. Draw a line under Scale to get a real speed.';
   const zoneText = z => z.label + (z.m ? ` (${fmtDist(z.m.x, { units: 'm' })} across, ${fmtDist(z.m.y, { units: 'm' })} from far edge)` : '');
   const tiles = res.part ? playTiles(res, zoneText) : [
@@ -978,7 +990,7 @@ function renderResult() {
   if (res.points.length < 8) w.push('Only a few positions were tracked, so numbers may be off. Trim to the throw or track it by hand.');
   w.push('Speeds are measured across the camera’s view. Film side-on to the throw, with the scale line at the same distance as the ball’s path.');
   if (res.part === 'hit') w.push('A ball hit towards or away from the camera reads slower than it really was, because only movement across the picture can be seen.');
-  if (res.carry != null) w.push('The carry is worked out from the speed and angle off the bat, using the air set in Simulate and no spin.' + (res.contactHeight == null ? ' It assumes the ball was hit 0.8 m off the ground.' : ''));
+  if (res.carry != null) w.push('The carry is worked out from the speed and angle off the bat, using the air set in Simulate and no spin.' + (S.preset === 'cricket' ? '' : ' Backspin off the bat can carry a real hit further.') + (res.contactHeight == null ? ' It assumes the ball was hit 0.8 m off the ground.' : ''));
   if (R.fh) w.push('Zones use the field you marked. The start point is in the air, so its field position is projected and approximate.');
   $('warnings').innerHTML = w.map(t => `<li>${t}</li>`).join('');
   drawChart(res);
@@ -1103,7 +1115,7 @@ function exportCsv() {
   const parts = R.play ? [R.play.ball, R.play.hit].filter(Boolean) : [res], t0 = parts[0].points[0].t;
   for (const part of parts) part.points.forEach((p, i) => {
     const z = zoneOf(p), sp = part.series[i];
-    const phase = part.part ? (part.part === 'hit' ? 'hit' : 'delivery') + (sp.inFlight ? '' : '-after-bounce') : sp.inFlight ? 'flight' : 'after-landing';
+    const phase = part.part ? (part.part === 'hit' ? 'hit' : game().noun) + (sp.inFlight ? '' : '-after-bounce') : sp.inFlight ? 'flight' : 'after-landing';
     rows.push([(p.t - t0).toFixed(4), p.x.toFixed(1), p.y.toFixed(1), sp.v.toFixed(3), phase, short(z), z.m ? z.m.x.toFixed(2) : '', z.m ? z.m.y.toFixed(2) : '']);
   });
   download('throw.csv', rows.map(r => r.join(',')).join('\n'), 'text/csv');
@@ -1116,13 +1128,13 @@ function exportJson() {
     flightTime_s: r.flightTime, launchAngle_deg: r.launchAngle, apexHeight: r.apexHeight, horizontalDistance: r.horizDist,
     startZone: r.zStart.label, landingZone: r.zLand.label, landingKind: r.landingKind, endZone: r.zEnd.label,
     landingField_m: r.zLand.m || null,
-    ...(r.part === 'ball' ? { speedAtBat: r.batSpeed, timeToBat_s: r.toBat, pitchedInFrontOfBat: r.pitched } : {}),
+    ...(r.part === 'ball' ? { speedAtBat: r.batSpeed, timeToBat_s: r.toBat, [game().bounced.toLowerCase() + 'InFrontOfBat']: r.pitched } : {}),
     ...(r.part === 'hit' ? { contactHeight: r.contactHeight, estimatedCarry: r.carry } : {}),
     points: r.points.map(p => ({ t: p.t, x: p.x, y: p.y })),
   });
   const head = { units: res.units === 'm' ? 'm, m/s' : 'px, px/s', scaleSource: res.ppmSource };
   const out = R.play
-    ? { ...head, contact: { t: R.play.hit.start.t, x: R.play.contact.x, y: R.play.contact.y }, delivery: R.play.ball && pack(R.play.ball), hit: pack(R.play.hit) }
+    ? { ...head, contact: { t: R.play.hit.start.t, x: R.play.contact.x, y: R.play.contact.y }, [game().noun]: R.play.ball && pack(R.play.ball), hit: pack(R.play.hit) }
     : { ...head, ...pack(res) };
   download('throw.json', JSON.stringify(out, null, 2), 'application/json');
 }
@@ -1162,7 +1174,7 @@ function syncInputs() {
   $('diamInput').value = S.diam || '';
   $('ballisticChk').checked = !!S.ballistic;
   $('batChk').checked = !!S.batting;
-  document.querySelectorAll('.cricket').forEach(el => { el.hidden = S.preset !== 'cricket'; });
+  document.querySelectorAll('.batgame').forEach(el => { el.hidden = !(S.preset in BAT_GAMES); });
   $('hitFix').hidden = !batting();
   $('slowInput').value = S.slow;
   $('fpsInput').value = S.fps;
@@ -1274,6 +1286,8 @@ $('presetSel').innerHTML = PRESETS.map(([id, name]) => `<option value="${id}">${
 buildRack($('presetRack'), $('presetSel'));
 $('presetSel').addEventListener('change', e => {
   const p = PRESETS.find(x => x[0] === e.target.value);
+  // Until a line is drawn, suggest this game's own pitch length.
+  if (!S.scale && p[0] in BAT_GAMES) { S.scaleLen = BAT_GAMES[p[0]].len; S.lenUnit = 'm'; }
   S.preset = p[0]; S.diam = p[2]; S.ballistic = p[3];
   save(); syncInputs(); rebuild();
 });

@@ -19,9 +19,9 @@ function backdrop(c) {
   c.fillStyle = sky; c.fillRect(0, 0, W, GROUND);
   c.fillStyle = '#3f7d3a'; c.fillRect(0, GROUND - 40, W, H);
 }
-function ball(c, x, h) {
-  c.fillStyle = '#c1121f';
-  c.beginPath(); c.arc(x * PPM, GROUND - h * PPM, 7, 0, Math.PI * 2); c.fill();
+function ball(c, x, h, color = '#c1121f', r = 7) {
+  c.fillStyle = color;
+  c.beginPath(); c.arc(x * PPM, GROUND - h * PPM, r, 0, Math.PI * 2); c.fill();
 }
 
 function throwDemo() {
@@ -47,41 +47,64 @@ function throwDemo() {
   };
 }
 
-// A delivery that pitches short of the batter and is driven back over the bowler.
-// Speeds in m/s, angles in degrees; the defaults are the demo, other values are for testing.
-export function battingDemo({ bowl = 31, down = 6, hit = 36, up = 25, hidden = 0.03 } = {}) {
-  const off = 500 / PPM, lead = 0.5, release = off + 19.1, atBat = off + 1.2; // metres from the left edge
-  const come = flight(release, 2.2, -bowl * Math.cos(rad(down)), -bowl * Math.sin(rad(down)), 0.5, 0.9);
+// Per game: pitch length, release point (metres from the batter's end) and height, ball speed and
+// downward angle, hit speed and angle, where the ball is met, and how the ball looks.
+const GAMES = {
+  cricket: { len: 20.12, from: 19.1, high: 2.2, bowl: 31, down: 6, hit: 36, up: 25, at: 1.2, color: '#c1121f', r: 7, threw: 'bowled', line: 'between the stumps' },
+  baseball: { len: 18.44, from: 16.8, high: 1.8, bowl: 40, down: 0.8, hit: 44, up: 28, at: 0.4, color: '#fbfaf5', r: 7, threw: 'pitched', line: 'from the plate to the mound' },
+  softball: { len: 13.11, from: 11.6, high: 0.7, bowl: 28, down: -4.5, hit: 30, up: 22, at: 0.4, color: '#e8f03c', r: 9, threw: 'pitched', line: 'from the plate to the pitcher’s circle' },
+};
+
+// A ball delivered from the right and hit back over whoever sent it. Speeds are in m/s, angles in
+// degrees; the defaults are the demos, other values (and miss: a swing that doesn't connect) are for testing.
+export function battingDemo({ sport = 'cricket', hidden = 0.03, miss = false, ...over } = {}) {
+  const G1 = { ...GAMES[sport], ...over }, { len, bowl, down, hit, up } = G1, cricket = sport === 'cricket';
+  const off = 500 / PPM, lead = 0.5, release = off + G1.from, atBat = off + G1.at; // metres from the left edge
+  const come = flight(release, G1.high, -bowl * Math.cos(rad(down)), -bowl * Math.sin(rad(down)), 0.5, 0.9);
   let tc = 0;
   while (come(tc).x > atBat) tc += 1e-4;
   const c0 = come(tc), go = flight(c0.x, c0.h, hit * Math.cos(rad(up)), hit * Math.sin(rad(up)), 0.45, 0.8);
-  const total = lead + tc + 1.25;
+  const caught = tc + (G1.at + 1.3) / bowl; // into the gloves behind the batter, on a miss
   const stumps = (c, m) => { c.fillStyle = '#f3e3b0'; for (const d of [-4, 0, 4]) c.fillRect(m * PPM + d - 1, GROUND - 21, 2, 21); };
   const limb = (c, x, y, a, l, w, color) => { c.strokeStyle = color; c.lineWidth = w; c.lineCap = 'round'; c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); c.stroke(); };
+  const mph = v => `${(v * 3.6).toFixed(0)} km/h (${(v * 2.23694).toFixed(0)} mph)`;
   return {
-    W, H, total, len: 20.12, truth: { bowl, hit, up, tc: lead + tc, contact: { x: c0.x * PPM, y: GROUND - c0.h * PPM }, height: c0.h, pitched: come.tHit },
-    scale: [{ x: off * PPM / W, y: GROUND / H }, { x: (off + 20.12) * PPM / W, y: GROUND / H }],
-    message: `Demo: bowled at ${(bowl * 3.6).toFixed(0)} km/h, hit at ${(hit * 3.6).toFixed(0)} km/h, ${up}° up. Scale line is set between the stumps.`,
+    W, H, total: lead + tc + 1.25, len, truth: { bowl, hit, up, tc: lead + tc, contact: { x: c0.x * PPM, y: GROUND - c0.h * PPM }, height: c0.h, pitched: come.tHit },
+    scale: [{ x: off * PPM / W, y: GROUND / H }, { x: (off + len) * PPM / W, y: GROUND / H }],
+    message: `Demo: ${G1.threw} at ${mph(bowl)}, hit at ${mph(hit)}, ${up}° up. Scale line is set ${G1.line}.`,
     draw(c, t) {
-      const s = t - lead;
+      const s = t - lead, shirt = cricket ? '#20304a' : '#7a1f2b';
       backdrop(c);
-      c.fillStyle = '#c9b27a'; c.fillRect((off - 1.5) * PPM, GROUND - 5, 23.1 * PPM, 16);
-      stumps(c, off); stumps(c, off + 20.12);
-      // bowler: runs in, arm comes over, follows through
-      const bx = (release + 0.6 - Math.min(0, s) * 4 - Math.min(0.5, Math.max(0, s)) * 2) * PPM;
-      c.fillStyle = '#20304a'; c.fillRect(bx - 8, GROUND - 50, 16, 50);
+      c.fillStyle = '#c9b27a';
+      if (cricket) {
+        c.fillRect((off - 1.5) * PPM, GROUND - 5, 23.1 * PPM, 16);
+        stumps(c, off); stumps(c, off + len);
+      } else {
+        c.fillRect((off - 2.5) * PPM, GROUND - 5, 6 * PPM, 16); c.fillRect((off + len - 2.5) * PPM, GROUND - 5, 5 * PPM, 16);
+        c.fillStyle = '#fff'; c.fillRect(off * PPM - 6, GROUND - 1, 12, 3); c.fillRect((off + len) * PPM - 8, GROUND - 2, 16, 3);
+      }
+      // bowler or pitcher: the arm comes over the top, or right round and under for softball
+      const run = cricket ? 4 : 0.6;
+      const bx = (release + 0.6 - Math.min(0, s) * run - Math.min(0.5, Math.max(0, s)) * run / 2) * PPM;
+      c.fillStyle = shirt; c.fillRect(bx - 8, GROUND - 50, 16, 50);
       c.beginPath(); c.arc(bx, GROUND - 58, 8, 0, Math.PI * 2); c.fill();
-      limb(c, bx, GROUND - 46, -Math.PI / 2 - Math.max(-2.6, Math.min(2.2, s * 14)), 20, 6, '#20304a');
-      if (s >= 0 && s < tc - hidden) { const b = come(s); ball(c, b.x, b.h); }
-      if (s >= tc + hidden) { const b = go(s - tc); ball(c, b.x, b.h); }
+      const swing = Math.max(-2.6, Math.min(2.2, s * 14));
+      if (sport === 'softball') limb(c, bx, GROUND - 44, Math.PI / 2 + Math.max(-6, Math.min(1.6, s * 18)), 22, 6, shirt);
+      else limb(c, bx, GROUND - 46, -Math.PI / 2 - swing, 20, 6, shirt);
+      if (!cricket) { // catcher
+        c.fillStyle = '#20304a'; c.fillRect((off - 1.9) * PPM, GROUND - 26, 16, 26);
+        c.beginPath(); c.arc((off - 1.6) * PPM, GROUND - 32, 7, 0, Math.PI * 2); c.fill();
+      }
+      const b = s < 0 ? null : miss ? (s < caught ? come(s) : null) : s < tc - hidden ? come(s) : s >= tc + hidden ? go(s - tc) : null;
+      if (b) ball(c, b.x, b.h, G1.color, G1.r);
       // batter, and the bat coming through the ball
-      const px = (off + 0.25) * PPM, hy = GROUND - 33;
-      c.fillStyle = '#e9edf3'; c.fillRect(px - 9, GROUND - 48, 17, 48);
+      const px = (off + (cricket ? 0.25 : -0.35)) * PPM, hy = GROUND - 33;
+      c.fillStyle = cricket ? '#e9edf3' : '#5b6472'; c.fillRect(px - 9, GROUND - 48, 17, 48);
       c.fillStyle = '#123a7a'; c.beginPath(); c.arc(px, GROUND - 56, 8, 0, Math.PI * 2); c.fill();
       const reach = Math.atan2(GROUND - c0.h * PPM - hy, c0.x * PPM - px), sw = Math.max(-0.16, Math.min(0.12, s - tc));
-      limb(c, px, hy, reach - sw * 17, 32, 6, '#d9b36c');
+      limb(c, px, hy, reach - (miss ? 0.7 : 0) - sw * 17, 32, 6, cricket ? '#d9b36c' : '#c08a4a');
     },
   };
 }
 
-export const demo = kind => (kind === 'batting' ? battingDemo() : throwDemo());
+export const demo = (kind, sport) => (kind === 'batting' ? battingDemo({ sport: sport in GAMES ? sport : 'cricket' }) : throwDemo());

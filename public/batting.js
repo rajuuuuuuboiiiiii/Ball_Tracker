@@ -13,6 +13,15 @@ function straightness(pts) {
   return L > 0 ? span(pts) / L : 0;
 }
 
+// Does it set off in a straight line? Judged over its first few points, or further for a slow ball,
+// skipping points so that frame-to-frame jitter doesn't count.
+function leavesStraight(pts, big) {
+  let n = pts.findIndex(p => Math.hypot(p.x - pts[0].x, p.y - pts[0].y) > 0.05 * big) + 1;
+  n = Math.max(8, n || pts.length);
+  const head = pts.slice(0, n), step = Math.max(1, Math.floor(head.length / 5));
+  return straightness(head) >= 0.8 || straightness(head.filter((_, i) => i % step === 0)) >= 0.85;
+}
+
 function line(w) {
   const ts = w.map(p => p.mt), fx = polyfit(ts, w.map(p => p.x), 1), fy = polyfit(ts, w.map(p => p.y), 1);
   return { v: { x: fx.d(0), y: fy.d(0) }, at: t => ({ x: fx.at(t), y: fy.at(t) }) };
@@ -21,8 +30,17 @@ function line(w) {
 // Straight-line motion at one end of a track. The points nearest the bat can be the ball and bat
 // seen as one blob, so stragglers are dropped from the fit and from the track.
 function endLine(pts, tail, big) {
-  let w = tail ? pts.slice(-6) : pts.slice(0, 6), L = line(w);
+  let L;
   const off = p => { const q = L.at(p.mt); return Math.hypot(q.x - p.x, q.y - p.y); };
+  // Is the very last point where the ones before it were heading?
+  for (let k = 0; k < 2 && pts.length > 5; k++) {
+    const rest = tail ? pts.slice(-6, -1) : pts.slice(1, 6);
+    L = line(rest);
+    if (off(tail ? pts[pts.length - 1] : pts[0]) < Math.max(0.008 * big, 4 * median(rest.map(off)))) break;
+    pts = tail ? pts.slice(0, -1) : pts.slice(1);
+  }
+  let w = tail ? pts.slice(-6) : pts.slice(0, 6);
+  L = line(w);
   for (let k = 0; k < 2 && w.length > 3; k++) {
     const dev = w.map(off), worst = dev.indexOf(Math.max(...dev));
     if (dev[worst] < Math.max(0.004 * big, 3 * median(dev))) break;
@@ -38,7 +56,7 @@ function endLine(pts, tail, big) {
 // running along, and neither of those sends it back the way it came or speeds it up.
 export function isStruck(a, b, grounded, bounces = 0) {
   const s = len(a), big = Math.max(s, len(b)), dv = Math.hypot(b.x - a.x, b.y - a.y);
-  if (bounces > (grounded ? 0 : 1) && a.x * b.x + a.y * b.y > 0) return false; // a delivery bounces once at most
+  if (bounces > (grounded ? 0 : 1) && a.x * b.x + a.y * b.y > 0) return false; // a delivery bounces once at most, a pitch usually not at all
   if (!grounded) return dv > 0.25 * big;
   if (!bounces && dv > 0.45 * big && -b.y > Math.max(0.3 * s, 1.5 * a.y)) return true; // no bounce throws a ball up faster than it fell
   return dv > 0.4 * big && ((a.x * b.x < 0 && a.x * b.x + a.y * b.y < 0) || len(b) > 1.3 * s);
@@ -108,16 +126,20 @@ export function findPlays(pieces, { big, slow = 1, mark = null, minPts = 4 }) {
   pieces = pieces.filter(p => p.length >= minPts);
   const pairs = [];
   for (const D of pieces) {
-    for (const Q of pieces) {
-      if (Q === D) continue;
-      // The delivery's track can cling to the bat for a moment after the ball has gone.
-      const P = D[D.length - 1].mt < Q[0].mt ? D : D.filter(p => p.mt < Q[0].mt);
-      // It has to look like a ball in flight, not the bowler's arm coming over.
-      if (P.length < minPts || span(P) < 0.1 * big || straightness(P) < 0.85) continue;
+    // Around contact the tracks can overlap: the delivery's clings to the bat after the ball has
+    // gone, or the bat's own track picks the ball up. Try trimming each to fit the other.
+    const pairings = pieces.filter(H => H !== D).flatMap(H => {
+      const end = D[D.length - 1].mt, start = H[0].mt;
+      if (end < start) return [[D, H, H]];
+      return start > D[0].mt && H[H.length - 1].mt > end ? [[D.filter(p => p.mt < start), H, H], [D, H.filter(p => p.mt > end), H]] : [];
+    });
+    for (const [P, Q, H] of pairings) {
+      // It has to look like a ball in flight, not an arm coming over.
+      if (P.length < minPts || Q.length < minPts || span(P) < 0.1 * big || straightness(P) < 0.85) continue;
       const gap = Q[0].mt - P[P.length - 1].mt;
       if (gap <= 0 || gap / slow > MAX_GAP) continue;
       if (mark != null && (P[P.length - 1].mt > mark || Q[0].mt < mark)) continue;
-      if (span(Q) < 0.06 * big || straightness(Q.slice(0, 8)) < 0.8) continue;
+      if (span(Q) < 0.06 * big || !leavesStraight(Q, big)) continue;
       const sP = median(P.map(p => p.size || 0)), sQ = median(Q.map(p => p.size || 0));
       if (sP && sQ && Math.max(sP, sQ) / Math.min(sP, sQ) > 3) continue;
       const A = endLine(P, true, big), B = endLine(Q, false, big);
@@ -125,10 +147,10 @@ export function findPlays(pieces, { big, slow = 1, mark = null, minPts = 4 }) {
       const c = meet(A, B, ta, tb), n = A.pts.length;
       const fall = Math.abs(A.v.y) * (n > 1 ? A.pts[n - 1].mt - A.pts[n - 2].mt : 0);
       const grounded = gap / slow > 0.2 || atGround(A.pts[Math.max(0, n - 3)], A.pts[n - 1], c.y, Math.max(lowest(P), lowest(Q)), sP, fall, big);
-      if (mark == null && (!isStruck(A.v, B.v, grounded, countBounces(P, big)) || len(B.v) < 0.2 * len(A.v))) continue;
+      if (mark == null && (!isStruck(A.v, B.v, grounded, countBounces(P, big)) || len(B.v) < 0.12 * len(A.v))) continue;
       const tol = (mark == null ? 0.05 : 0.1) * big;
       if (c.miss > tol) continue;
-      pairs.push({ ball: A.pts, hit: B.pts, contact: { mt: c.mt, x: c.x, y: c.y }, from: [D, Q],
+      pairs.push({ ball: A.pts, hit: B.pts, contact: { mt: c.mt, x: c.x, y: c.y }, from: [D, H],
         score: Math.sqrt(scoreTrack(P) * scoreTrack(Q)) * (1 - 0.5 * c.miss / tol) });
     }
   }
@@ -151,7 +173,10 @@ export function findPlays(pieces, { big, slow = 1, mark = null, minPts = 4 }) {
 // How many points come before the ball first skids or bounces: gravity only ever pulls the path
 // down, so a sudden turn upwards is the ground.
 function beforeSkid(pts, ts) {
-  const n = pts.length, dt = (ts[n - 1] - ts[0]) / (n - 1) || 1, w = Math.max(4, Math.round(0.07 / dt));
+  const n = pts.length, dt = (ts[n - 1] - ts[0]) / (n - 1) || 1, size = median(pts.map(p => p.size || 0));
+  // Compare stretches long enough that jitter doesn't matter: 0.07 s, or two ball widths if it's slow.
+  const far = pts.findIndex(p => Math.hypot(p.x - pts[0].x, p.y - pts[0].y) > 2 * size);
+  const w = Math.max(4, Math.round(0.07 / dt), far < 0 ? n : far);
   const slope = (a, b, k) => polyfit(ts.slice(a, b), pts.slice(a, b).map(p => p[k]), 1).d(0);
   let at = n, most = 0;
   for (let i = w; i + w <= n && i < at + w; i++) {

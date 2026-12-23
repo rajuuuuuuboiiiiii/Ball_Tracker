@@ -748,10 +748,10 @@ function setSpeed(mps, note = '') {
   schedule();
 }
 
-// How far a cricket ball would carry before touching the ground, in the air that's set here.
-export function carryFrom(v0, angle, h0) {
+// How far a ball hit like this would carry before touching the ground, in the air that's set here.
+export function carryFrom(obj, v0, angle, h0) {
   const env = currentEnv();
-  return simulate({ v0, angle, h0, spin: { rpm: 0 } }, { ...OBJECTS.cricket, wet: isWet(env) ? WET.cricket : 0 }, env, { dt: 0.002, sampleEvery: 0.05 }).range;
+  return simulate({ v0, angle, h0, spin: { rpm: 0 } }, { ...OBJECTS[obj], wet: isWet(env) ? WET[obj] : 0 }, env, { dt: 0.002, sampleEvery: 0.05 }).range;
 }
 
 export function simFromVideo() {
@@ -765,7 +765,7 @@ export function simFromVideo() {
   L.angle = Math.round(res.launchAngle * 10) / 10;
   setObject(api.getPreset());
   if (res.contactHeight != null) L.h0 = Math.round(res.contactHeight * 100) / 100;
-  const what = res.part === 'hit' ? 'Off the bat in your video' : res.part === 'ball' ? 'Bowled in your video' : 'Measured in your video';
+  const what = res.part === 'hit' ? 'Off the bat in your video' : res.part === 'ball' ? `${res.threw} in your video` : 'Measured in your video';
   speedNote(`${what}: ${fmtS(L.v0)} at ${L.angle}°${res.contactHeight != null ? `, hit ${fmtD(L.h0, 'm')} off the ground.` : '. Set the release height yourself; video can’t show it.'}`);
 
   schedule();

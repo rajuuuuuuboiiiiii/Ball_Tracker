@@ -29,17 +29,19 @@ Every clip you upload, link or record is auto-tracked as soon as it loads (you c
 - **Show what the tracker sees:** while tracking, this shows only the moving pixels (yellow) and the ignored areas (red). Afterwards it dims everything except a spotlight on the ball.
 - **Clip speed:** 0.05× to 4×, under the video. It only affects the clip.
 
-## Cricket: hits off the bat
+## Hits off the bat: cricket, baseball and softball
 
-With the cricket ball selected, the app looks for the ball being hit and measures the delivery and the hit separately. *Try the batting demo* shows it on a clip with known speeds.
+With a cricket ball, baseball or softball selected, the app looks for the ball being hit and measures the delivery (or pitch) and the hit separately. A swing and a miss is left as a plain pitch. *Try the batting demo* shows it on a clip with known speeds.
 
-- **Delivery:** release speed, speed reaching the bat, time from hand to bat, and how far in front of the bat it pitched.
-- **Off the bat:** speed, angle, direction, height where it was hit, distance and landing zone. If the ball leaves the picture before it lands, the app estimates how far it would have carried, using the air set in Simulate and no spin. *Simulate this hit* opens the same shot in the simulator.
+- **Delivery:** release speed, speed reaching the bat, time from hand to bat, and how far in front of the bat it bounced, if it did.
+- **Off the bat:** speed, angle, direction, height where it was hit, distance and landing zone. If the ball leaves the picture before it lands, the app estimates how far it would have carried, using the ball you picked, the air set in Simulate and no spin. Backspin off the bat can carry a real baseball or softball further. *Simulate this hit* opens the same shot in the simulator.
 - **If it misses one:** on the Track tab, pause as bat meets ball and press *Hit is here*. Fine edges that barely change the ball's path are the ones it's most likely to miss. Tapping the ball by hand, frame by frame, works for hits too.
-- **Filming:** side-on to the pitch, with the bowler, the batter and as much of the shot as possible in view. A ball hit towards or away from the camera reads slower than it really was, because only movement across the picture can be seen.
+- **Filming:** side-on, with the bowler or pitcher, the batter and as much of the shot as possible in view. A ball hit towards or away from the camera reads slower than it really was, because only movement across the picture can be seen.
 - **Live radar** pairs the delivery and the hit too, but a recorded clip is more accurate.
 
 Untick *Look for hits off the bat* to treat everything as a plain throw.
+
+The usual pitch lengths are on the Scale tab: 20.12 m for cricket, 18.44 m from a baseball mound to the plate, and 13.11 m from the softball circle to the plate. Youth distances are shorter, so type in your own.
 
 ## Simulate
 
