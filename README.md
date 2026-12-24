@@ -10,7 +10,7 @@ Measures the speed, trajectory, landing spot, and start/end zones of a thrown, b
 
 If the phone can't connect, allow PowerShell through Windows Firewall, or run `start.bat` once as administrator (it adds a rule).
 
-**YouTube, Instagram, and TikTok links:** run `winget install yt-dlp` and restart. Direct .mp4/.webm/.mov links and Dropbox/Google Drive share links work without it.
+**YouTube, Instagram, and TikTok links:** run `winget install yt-dlp` and restart. Trim a long video to the throw before tracking; reading takes about four times as long as the clip. Direct .mp4/.webm/.mov links and Dropbox/Google Drive share links work without it.
 
 ## Getting accurate numbers
 

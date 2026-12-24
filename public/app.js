@@ -1,4 +1,5 @@
 import { Tracker, splitAtJumps, addFlights } from './tracker.js';
+import { readFrames } from './frames.js';
 import { analyzeTrack, scoreTrack, flightLike, trimLeadIn, homography, applyH, localVelocities, polyfit } from './analysis.js';
 import { splitAtBat, findPlays, offTheBat } from './batting.js';
 import { demo } from './demo.js';
@@ -295,9 +296,9 @@ async function analyze() {
   banner('Tracking the ball. Keep this screen open.');
 
   // Pass 1: find moving things in every frame (tracking happens after overlays are known).
-  const handle = mt => {
-    pctx.drawImage(video, 0, 0, pw, ph);
-    const blobs = tracker.detect(pctx.getImageData(0, 0, pw, ph).data, mt);
+  const grab = () => { pctx.drawImage(video, 0, 0, pw, ph); return pctx.getImageData(0, 0, pw, ph).data; };
+  const use = (mt, pic) => {
+    const blobs = tracker.detect(pic, mt);
     frameTimes.push(mt);
     frameBlobs.push({ t: mt, blobs, cut: tracker.cut });
     cam.push({ mt, s: tracker.cam.s, x: tracker.cam.x / sc, y: tracker.cam.y / sc, shot: tracker.cuts.length });
@@ -309,46 +310,7 @@ async function analyze() {
     setDirty();
   };
 
-  video.pause();
-  await seekTo(tA);
-  if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
-    await new Promise(resolve => {
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        video.pause();
-        video.removeEventListener('ended', finish);
-        resolve();
-      };
-      let lastPresented = -1, seen = 0, skipped = 0;
-      const cb = (now, md) => {
-        if (done) return;
-        if (R.cancel) return finish();
-        // Slow down further if the device can't keep up and frames get skipped.
-        if (lastPresented >= 0) {
-          seen++;
-          skipped += Math.max(0, md.presentedFrames - lastPresented - 1);
-          if (seen >= 20) {
-            if (skipped > seen * 0.25 && video.playbackRate > 0.0625) video.playbackRate = Math.max(0.0625, video.playbackRate / 2);
-            seen = skipped = 0;
-          }
-        }
-        lastPresented = md.presentedFrames;
-        handle(md.mediaTime);
-        if (md.mediaTime >= tB - 1e-3) return finish();
-        video.requestVideoFrameCallback(cb);
-      };
-      video.requestVideoFrameCallback(cb);
-      video.addEventListener('ended', finish);
-      // Slow playback so every frame gets presented (and processed).
-      video.playbackRate = Math.max(0.0625, Math.min(0.5, 15 / (+S.fps || 30)));
-      video.play().catch(finish);
-    });
-  } else {
-    const step = 1 / (+S.fps || 30);
-    for (let t = tA; t <= tB && !R.cancel; t += step) { await seekTo(t); handle(t); }
-  }
+  await readFrames(video, { from: tA, to: tB, fps: +S.fps || 30, seekTo, stopped: () => R.cancel, grab, use });
   video.playbackRate = S.rate;
 
   // Frame rate from the presented frames' timestamps.

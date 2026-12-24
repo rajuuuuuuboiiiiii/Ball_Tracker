@@ -33,6 +33,8 @@ if (-not $cert) {
 }
 
 # ---- Optional yt-dlp -----------------------------------------------------
+# Pick up tools installed since this window was opened.
+$env:Path = (@($env:Path) + @("User", "Machine" | ForEach-Object { [Environment]::GetEnvironmentVariable("Path", $_) }) | Where-Object { $_ }) -join ";"
 $ytdlp = $null
 $local = Join-Path $appRoot 'tools\yt-dlp.exe'
 if (Test-Path $local) { $ytdlp = $local }
@@ -311,7 +313,8 @@ public static class ThrowTrackerServer
         try
         {
             var psi = new ProcessStartInfo(YtDlp);
-            psi.Arguments = "-g --no-playlist --no-warnings -f \"bv*[ext=mp4][vcodec^=avc1][height<=1080]/b[ext=mp4]/bv*[ext=mp4]/b\" \"" + url.Replace("\"", "") + "\"";
+            // no-certifi: trust the certificates Windows trusts, so antivirus web scanning does not break it.
+            psi.Arguments = "--compat-options no-certifi -g --no-playlist --no-warnings -f \"bv*[ext=mp4][vcodec^=avc1][height<=1080]/b[ext=mp4]/bv*[ext=mp4]/b\" \"" + url.Replace("\"", "") + "\"";
             psi.UseShellExecute = false;
             psi.RedirectStandardOutput = true;
             psi.RedirectStandardError = true;
