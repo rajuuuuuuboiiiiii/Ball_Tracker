@@ -11,6 +11,7 @@ export async function readFrames(video, { from, to, fps = 30, seekTo, stopped, g
   let last = -Infinity;
   let period = 0;                        // time between frames
   const dts = [];                        // times between frames known to be neighbours
+  let blind = false;                     // the browser gives frame times while playing, but not after a seek
   const next = (mt, pic) => { if (isFinite(last)) dts.push(mt - last); last = mt; use(mt, pic); };
 
   async function byStep() {
@@ -32,6 +33,7 @@ export async function readFrames(video, { from, to, fps = 30, seekTo, stopped, g
 
   // Seek through the frames after the last one, up to the one at `until`. Returns how many there were.
   async function fill(until) {
+    if (blind) return 0;
     let got = 0, t = last + 1.5 * period;
     while (!stopped() && last < until - EPS) {
       const final = t >= until, at = final ? until + 2 * EPS : t;
@@ -54,11 +56,15 @@ export async function readFrames(video, { from, to, fps = 30, seekTo, stopped, g
         video.pause();
         clearInterval(timer);
         video.removeEventListener('ended', ended);
+        document.removeEventListener('visibilitychange', back);
         await wait(80);                  // one more frame can still arrive after pausing
         open = false;
         resolve({ got, end });
       };
       const ended = () => { end = true; finish(); };
+      // Phones pause the video when you switch apps. Carry on when you're back.
+      const back = () => { if (!document.hidden && !done && video.paused) video.play().catch(ended); };
+      document.addEventListener('visibilitychange', back);
       const timer = setInterval(() => { if (stopped()) finish(); }, 200);
       const cb = (_, md) => {
         if (!open) return;
@@ -72,26 +78,27 @@ export async function readFrames(video, { from, to, fps = 30, seekTo, stopped, g
       video.requestVideoFrameCallback(cb);
       video.addEventListener('ended', ended);
       video.playbackRate = rate;
-      video.play().catch(ended);
+      video.play().catch(() => { if (!document.hidden) ended(); });
     });
   }
 
   video.pause();
   if (!('requestVideoFrameCallback' in HTMLVideoElement.prototype)) return byStep();
-  const first = await frameAt(from);
-  if (first == null) return byStep();
-  next(first, grab());
+  const first = (await frameAt(from)) ?? (await frameAt(from));
+  if (first == null) blind = true;
+  else next(first, grab());
 
   let rate = 0.25, tol = 1.6, clean = 0, stuck = 0;
   while (!stopped() && last < to - EPS) {
     const { got, end } = await play(rate);
     if (stopped()) return;
+    if (blind && !got.length) return byStep();
     if (!period) {
       if (got.length < 2) { period = 1 / fps; await fill(to); return; }
       period = median(got.slice(1).map((f, i) => f.mt - got[i].mt));
       // Make sure there isn't a frame in between that playing always misses.
       const a = got[0].mt;
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 3 && !blind; i++) {
         const mt = await frameAt(a + 0.6 * period);
         if (!(mt > a + EPS && mt < a + 0.9 * period)) break;
         period = mt - a;
@@ -102,11 +109,12 @@ export async function readFrames(video, { from, to, fps = 30, seekTo, stopped, g
     for (const f of got) {
       const dt = f.mt - last;
       if (dt <= EPS) continue;
-      if (dt > tol * period) {
+      if (dt > tol * period && !blind) {
         // Fetch a few missing frames one at a time. For more, go back and play that part again, slower.
         if (dt > 4.5 * period && rate > SLOWEST && stuck < 2) { redo = true; break; }
         if (await fill(f.mt) > 1) missed++;
         else tol = Math.min(3, Math.max(tol, dt / period + 0.05));   // nothing was missing, the clip is just uneven
+        if (last < f.mt - EPS) next(f.mt, f.pic);
       } else next(f.mt, f.pic);
       if (stopped()) return;
       await wait(0);
@@ -114,11 +122,12 @@ export async function readFrames(video, { from, to, fps = 30, seekTo, stopped, g
     if (dts.length > 8) period = median(dts.slice(-61));
     stuck = last > before + EPS ? 0 : stuck + 1;
     if (end && !redo) { if (last + period <= to) await fill(to); return; }
-    const top = Math.max(SLOWEST, Math.min(0.5, 20 * period));
+    const top = Math.max(SLOWEST, Math.min(blind ? 0.25 : 0.5, 20 * period));
     clean = missed || redo ? 0 : clean + 1;
     if (redo || missed > 1) rate = Math.max(SLOWEST, Math.min(rate, top) / 2);
     else if (clean) rate = Math.min(top, rate * 2);
+    if (stuck > 5) return;
     if (stuck > 2) await fill(Math.min(to, last + BATCH * period));
-    if (Math.abs(video.currentTime - last) > 1.5 * period) await frameAt(last);
+    if (!blind && Math.abs(video.currentTime - last) > 1.5 * period) await frameAt(last);
   }
 }

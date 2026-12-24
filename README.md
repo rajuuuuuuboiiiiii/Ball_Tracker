@@ -53,6 +53,21 @@ The usual pitch lengths are on the Scale tab: 20.12 m for cricket, 18.44 m from 
 
 All five screens (Clip, Scale, Track, Results, Simulate) are in the bar at the bottom, with each screen's main button just above it. The video stays at the top while you scroll. Tap *1×* beside the clip's time to change the playback speed.
 
+The app runs in the phone's browser, so there is nothing to install from a store. Keep it open while a clip is being tracked. If you switch to another app, tracking waits and carries on when you come back.
+
+**Android (Chrome):**
+
+- On the certificate warning, tap *Advanced*, then *Proceed*.
+- For an icon, open the browser menu and choose *Add to Home screen*.
+- A slow-motion clip that plays slowly needs its *Slow-motion factor* set: 8 for 240 fps, 4 for 120 fps.
+
+**iPhone (Safari):**
+
+- On the certificate warning, tap *Show Details*, then *visit this website*.
+- For an icon, tap *Share*, then *Add to Home Screen*. If it opens to a blank page, add it again with *Open as Web App* switched off.
+- iPhones can refuse to stream from a computer with a home-made certificate. When that happens the app copies the linked video to the phone first, so short videos work best.
+- If a clip won't start in Low Power Mode, turn that off or press play once.
+
 ## Simulate
 
 Throw any object anywhere and see how the air changes its flight.

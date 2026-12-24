@@ -226,7 +226,9 @@ public static class ThrowTrackerServer
             string url;
             if (!req.Query.TryGetValue("url", out url) || url.Trim().Length == 0) return await SendJson(s, 400, "{\"ok\":false,\"error\":\"No link given.\"}");
             string err = null;
-            string direct = await Task.Run(() => Resolve(url.Trim(), out err));
+            string max;
+            int height = req.Query.TryGetValue("max", out max) && max == "720" ? 720 : 1080;
+            string direct = await Task.Run(() => Resolve(url.Trim(), height, out err));
             if (direct == null) return await SendJson(s, 200, "{\"ok\":false,\"error\":" + J(err) + "}");
             string id = Interlocked.Increment(ref NextId).ToString();
             Sources[id] = direct;
@@ -253,7 +255,7 @@ public static class ThrowTrackerServer
         return await Send(s, 200, "OK", type, File.ReadAllBytes(full));
     }
 
-    static string Resolve(string url, out string err)
+    static string Resolve(string url, int height, out string err)
     {
         err = null;
         Uri u;
@@ -278,7 +280,7 @@ public static class ThrowTrackerServer
         }
         if (YtDlp != null)
         {
-            string viaYt = RunYtDlp(url, out err);
+            string viaYt = RunYtDlp(url, height, out err);
             if (viaYt != null) return viaYt;
             return null;
         }
@@ -307,14 +309,14 @@ public static class ThrowTrackerServer
         catch { return null; }
     }
 
-    static string RunYtDlp(string url, out string err)
+    static string RunYtDlp(string url, int height, out string err)
     {
         err = null;
         try
         {
             var psi = new ProcessStartInfo(YtDlp);
             // no-certifi: trust the certificates Windows trusts, so antivirus web scanning does not break it.
-            psi.Arguments = "--compat-options no-certifi -g --no-playlist --no-warnings -f \"bv*[ext=mp4][vcodec^=avc1][height<=1080]/b[ext=mp4]/bv*[ext=mp4]/b\" \"" + url.Replace("\"", "") + "\"";
+            psi.Arguments = "--compat-options no-certifi -g --no-playlist --no-warnings -f \"bv*[ext=mp4][vcodec^=avc1][height<=" + height + "]/b[ext=mp4]/bv*[ext=mp4]/b\" \"" + url.Replace("\"", "") + "\"";
             psi.UseShellExecute = false;
             psi.RedirectStandardOutput = true;
             psi.RedirectStandardError = true;

@@ -11,6 +11,7 @@ import { pal, font, onThemeChange } from './theme.js';
 const $ = id => document.getElementById(id);
 const video = $('video'), overlay = $('overlay'), stage = $('stage');
 const octx = overlay.getContext('2d');
+const APPLE = /^Apple/.test(navigator.vendor);   // every browser on an iPhone is Safari underneath
 const proc = $('proc'), pctx = proc.getContext('2d', { willReadFrequently: true });
 
 // [id, name, size in cm (0 = unknown), flies in a gravity arc]
@@ -166,6 +167,9 @@ function ensureDuration() {
 
 video.addEventListener('loadedmetadata', async () => {
   onVideoReady();
+  clearTimeout(R.slowLoad);
+  // iPhones only fetch the first picture once the video has been played.
+  if (R.source === 'file' && video.readyState < 2) await video.play().then(() => video.pause(), () => { });
   video.playbackRate = S.rate;
   await ensureDuration();
   // Auto-track every newly loaded clip (upload, link, recording, demo).
@@ -178,7 +182,10 @@ video.addEventListener('loadedmetadata', async () => {
 });
 video.addEventListener('resize', onVideoReady);
 video.addEventListener('error', () => {
-  if (R.source === 'file') flash('This video can’t be played in this browser (unsupported format or the link stopped working).', 8000);
+  if (R.source !== 'file') return;
+  const src = video.getAttribute('src') || '';
+  if (src.startsWith('/api/video')) loadWhole(src);
+  else flash('This video can’t be played in this browser (unsupported format or the link stopped working).', 8000);
 });
 
 function resetAnalysis() {
@@ -191,13 +198,19 @@ function resetAnalysis() {
 function loadSrc(src, crossOrigin) {
   stopCamera();
   resetAnalysis();
+  clearTimeout(R.slowLoad);
+  R.fetching = null;
+  if (video.src.startsWith('blob:')) URL.revokeObjectURL(video.src);   // phones are short of memory
   R.source = 'file';
+  keepAwake();
   video.srcObject = null;
   if (crossOrigin) video.crossOrigin = 'anonymous'; else video.removeAttribute('crossorigin');
   video.muted = true;
   video.src = src;
   R.pendingAuto = true;
   video.load();
+  // iPhones can refuse to stream from a computer with a home-made certificate, sometimes without saying so.
+  if (src.startsWith('/api/video')) R.slowLoad = setTimeout(() => { if (!video.readyState) loadWhole(src); }, 15000);
   $('transport').hidden = false;
   $('rateBar').hidden = false;
   $('liveBar').hidden = true;
@@ -206,6 +219,60 @@ function loadSrc(src, crossOrigin) {
   $('fileTrack').hidden = false;
   $('liveTrack').hidden = true;
 }
+
+// Copy a linked video onto the phone and play it from there. The page itself is allowed to fetch it even
+// when the phone's video player isn't.
+async function loadWhole(src) {
+  clearTimeout(R.slowLoad);
+  const me = R.fetching = {}, MB = 1 << 20, parts = [];
+  const mine = () => R.fetching === me;
+  try {
+    let got = 0, size = Infinity, type = 'video/mp4';
+    while (got < size) {
+      banner(`Copying the video to this phone${isFinite(size) ? `, ${Math.round(100 * got / size)}% of ${Math.round(size / MB)} MB` : ''}`);
+      const r = await fetch(src, { headers: { Range: `bytes=${got}-${got + 8 * MB - 1}` } });
+      if (!r.ok) throw new Error(r.status);
+      const part = await r.blob();
+      if (!mine()) return;
+      if (!part.size) break;
+      type = r.headers.get('Content-Type') || type;
+      size = r.status === 206 ? +(r.headers.get('Content-Range') || '').split('/')[1] || got + part.size : part.size;
+      if (size > 600 * MB) { banner(''); flash('That video is too big to copy to this phone. Use a shorter one, or save it and press Open a video.', 9000); return; }
+      parts.push(part);
+      got += part.size;
+    }
+    banner('');
+    loadSrc(URL.createObjectURL(new Blob(parts, { type })));
+  } catch { if (mine()) flash('Couldn’t load that video. Check the computer is still running the app, then try the link again.', 8000); }
+}
+
+// Stop the screen from locking while the camera is on or a clip is being tracked: a locked phone stops the video.
+let wakeLock = null;
+async function keepAwake() {
+  const want = R.analyzing || R.source === 'camera';
+  if (want && !wakeLock && navigator.wakeLock && !document.hidden) {
+    const mine = wakeLock = {};
+    try {
+      const l = await navigator.wakeLock.request('screen');
+      if (wakeLock !== mine) { l.release(); return; }
+      wakeLock = l;
+      l.addEventListener('release', () => { if (wakeLock === l) wakeLock = null; });
+    } catch { if (wakeLock === mine) wakeLock = null; }
+  } else if (!want && wakeLock) { const l = wakeLock; wakeLock = null; if (l.release) l.release(); }
+}
+// Phones pause video and may take the camera away while you're in another app.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  keepAwake();
+  if (R.source !== 'camera' || !R.stream) return;
+  if (R.stream.getVideoTracks()[0].readyState === 'ended') startCamera(); else video.play().catch(() => { });
+});
+
+const cameraProblem = e => ({
+  NotAllowedError: 'Camera access is off for this page. Allow it from the icon beside the address bar (on an iPhone, the page menu, then Website Settings), then try again.',
+  NotFoundError: 'No camera was found.',
+  NotReadableError: 'Another app is using the camera. Close it and try again.',
+}[e.name] || 'Couldn’t open the camera: ' + e.message);
 
 async function startCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -220,12 +287,13 @@ async function startCamera() {
       video: { facingMode: R.facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } },
     });
   } catch (e) {
-    flash('Couldn’t open the camera: ' + e.message, 8000);
+    flash(cameraProblem(e), 9000);
     return;
   }
   resetAnalysis();
   R.stream = stream;
   R.source = 'camera';
+  keepAwake();
   video.removeAttribute('src');
   video.srcObject = stream;
   video.muted = true;
@@ -277,9 +345,11 @@ async function analyze() {
   if (R.source !== 'file' || R.analyzing || !R.vw) return;
   setManual(false);
   R.analyzing = true; R.cancel = false;
+  keepAwake();
   await ensureDuration();
   if (!isFinite(video.duration)) {
     R.analyzing = false;
+    keepAwake();
     flash('Couldn’t read this clip’s length. Try playing it through once, then press Track the ball again.', 8000);
     return;
   }
@@ -340,6 +410,7 @@ async function analyze() {
 
   R.liveActive = []; R.debugBlobs = null;
   R.analyzing = false;
+  keepAwake();
   $('progress').hidden = true;
   $('btnAnalyze').disabled = false;
   banner('');
@@ -676,6 +747,7 @@ async function makeDemo(kind) {
   const stream = c.captureStream(0);
   const vtrack = stream.getVideoTracks()[0];
   const types = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+  if (APPLE) types.reverse();   // iPhones play back their own MP4s best
   const type = types.find(t => MediaRecorder.isTypeSupported(t));
   const rec = new MediaRecorder(stream, type ? { mimeType: type, videoBitsPerSecond: 10e6 } : undefined);
   const chunks = [];
@@ -1389,7 +1461,8 @@ $('linkForm').addEventListener('submit', async e => {
   if (!url) return;
   banner('Fetching video link…');
   try {
-    const r = await fetch('/api/resolve?url=' + encodeURIComponent(url));
+    // iPhones may have to copy the whole video, so ask for a smaller one.
+    const r = await fetch('/api/resolve?url=' + encodeURIComponent(url) + (APPLE ? '&max=720' : ''));
     const j = await r.json();
     banner('');
     if (!j.ok) { flash(j.error || 'Couldn’t load that link.', 10000); return; }
