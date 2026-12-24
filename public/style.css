@@ -21,6 +21,7 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.phoneonly, .bottomnav, .reading { display: none; }
 html { background: var(--page); -webkit-text-size-adjust: 100%; }
 body { margin: 0; padding-bottom: calc(64px + env(safe-area-inset-bottom)); color: var(--ink); font: 16px/1.5 var(--font); }
 .wrap { max-width: 1240px; margin-inline: auto; padding-inline: 28px; }
@@ -111,7 +112,8 @@ summary { padding: 9px 0; font-weight: 600; cursor: pointer; }
 .measure .rack { --cm: 2px; }
 .measure .rack button { min-width: 44px; padding-inline: 1px; font-size: 13px; }
 .measure { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(320px, 1fr); gap: 40px; align-items: start; }
-.sources { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.getclip { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.sources, .demos, .playbar { display: contents; }
 .src { position: relative; display: inline-flex; align-items: center; }
 #stage { position: relative; width: 100%; aspect-ratio: 16 / 9; margin: 0 auto; overflow: hidden; background: #0c1220; color: #f0f3fa; touch-action: none; user-select: none; -webkit-user-select: none; }
 #stage video, #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -135,11 +137,15 @@ summary { padding: 9px 0; font-weight: 600; cursor: pointer; }
 #btnRecord.rec { background: #b3202c; color: #fff; }
 .ratebar { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
 .ratebar > span { flex: none; }
-.ratebar .seg { overflow-x: auto; min-width: 0; }
+.ratebar .seg { overflow-x: auto; min-width: 0; scrollbar-width: none; }
 .ratebar .seg button { flex: none; }
 .toggles { display: flex; flex-wrap: wrap; gap: 0 26px; margin-top: 12px; }
 .note { padding: 10px 14px; margin-bottom: 12px; background: var(--card); color: #14213d; }
 .note a { color: inherit; word-break: break-all; }
+.unsure { margin-bottom: 18px; }
+.unsure p { margin-bottom: 10px; }
+.unsure button { background: #14213d; color: #fff; }
+.doubtful .verdict, .doubtful .reading { opacity: .45; }
 .phone { display: flex; gap: 16px; align-items: center; margin-top: 22px; }
 .phone p { margin: 0; font-size: 15px; }
 .phone a { display: block; word-break: break-all; }
@@ -240,7 +246,6 @@ canvas#chart, canvas#minimap { display: block; width: 100%; }
 .explain p { margin: 0; }
 .eq { max-width: 900px; }
 .eq > div { margin-bottom: 6px; }
-.phoneonly { display: none; }
 .eq sub, .eq sup { font-size: .72em; line-height: 0; }
 .eq .f { margin: 0 0 20px; padding: 10px 16px; background: var(--wash); font: 450 17px/1.75 var(--slab); font-variant-numeric: tabular-nums; white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -256,53 +261,136 @@ canvas#chart, canvas#minimap { display: block; width: 100%; }
   .explain { columns: 1; }
 }
 @media (max-height: 640px) { .scene { position: static; } }
+@media (max-height: 480px) { .howto p:not(.lead) { display: none; } }
 
-/* Phone */
+/* Phone. All five screens sit in one bar at the bottom, with each screen's main button just above it,
+   in reach of a thumb. The video stays at the top. Four text sizes: 14, 16, 22 and 60. */
 @media (max-width: 640px) {
+  :root { --nav: 64px; --bar: 72px; --safe: env(safe-area-inset-bottom, 0px); }
+  body { padding-bottom: calc(var(--nav) + var(--bar) + 24px + var(--safe)); }
   .wrap { padding-inline: 16px; }
-  .top { height: auto; flex-wrap: wrap; gap: 0 10px; padding-block: 10px 10px; }
-  .brand { font-size: 20px; }
-  .top .seg { margin: 0 -8px 0 auto; }
-  .top .seg button { padding-inline: 8px; }
-  .mode { order: 3; width: 100%; margin: 4px 0 0; background: var(--wash); }
-  .mode button { flex: 1; border-radius: 0; }
-  .sources { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-  .src { grid-column: 1 / -1; }
-  .sources > * { justify-content: center; padding-inline: 4px; font-size: 15px; }
-  .sources .textbtn { justify-self: start; min-height: 32px; padding: 2px 0; }
-  .howto { left: 12px; top: 9px; right: 12px; }
+  .wideonly, .mode, .tabs { display: none; }
+  .phoneonly { display: revert; }
+  svg.phoneonly { display: block; }
+  .row.phoneonly { display: flex; }
+  h2 { margin: 32px 0 8px; font-size: 22px; }
+  button, .src { min-height: 48px; border-radius: 8px; }
+  input[type=number], input[type=url], input[type=text], select { height: 48px; border-radius: 8px; }
+  .field { min-height: 64px; }
+  .slide { padding-top: 16px; }
+  input[type=range] { height: 48px; }
+  .check { min-height: 48px; }
+  summary { padding-block: 12px; }
+  .seg button { min-height: 48px; }
+  button:hover, .src:hover { box-shadow: none; }
+
+  .top { height: 56px; gap: 8px; justify-content: space-between; }
+  .top .seg { margin-right: -8px; }
+  .top .seg button { padding-inline: 8px; font-size: 14px; }
+
+  .bottomnav { position: fixed; inset: auto 0 0; z-index: 6; display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; height: calc(var(--nav) + var(--safe)); padding: 4px 8px calc(4px + var(--safe)); background: var(--page); }
+  .bottomnav button { display: grid; justify-items: center; align-content: center; gap: 2px; min-height: 0; padding: 0; background: none; color: var(--muted); font-size: 14px; line-height: 18px; }
+  .bottomnav button.on { background: var(--card); color: #14213d; }
+  .bottomnav svg, .sources svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .actionbar, .sources { position: fixed; inset: auto 0 calc(var(--nav) + var(--safe)); z-index: 5; display: flex; align-items: center; gap: 8px; min-height: var(--bar); padding: 12px 16px; background: var(--page); box-shadow: 0 -6px 16px rgb(20 33 61 / .08); }
+  .actionbar > .primary, .sources .primary { flex: 1; justify-content: center; min-height: 48px; margin: 0; font: 700 16px var(--font); }
+  .sources button { flex: none; display: flex; align-items: center; gap: 6px; padding-inline: 12px; }
+  .sources button > span::first-letter { text-transform: uppercase; }
+
+  /* Measure: one column, with the video pinned while the panel below it scrolls. */
+  .measure { display: flex; flex-direction: column; gap: 0; align-items: stretch; }
+  .viewer, .side, .getclip { display: contents; }
+  #secureWarn, #linkForm { order: 1; }
+  #stageWrap { order: 2; margin-inline: -16px; background: var(--page); }
+  .demos { order: 3; display: flex; gap: 24px; padding-top: 4px; }
+  .demos .textbtn { padding-inline: 0; }
+  .racktitle { order: 4; margin-top: 16px; }
+  .rack { order: 4; }
+  .toggles { order: 5; flex-direction: column; margin-top: 16px; }
+  .measure .panel { order: 6; padding-top: 16px; }
+  body:not([data-tab=setup]) :is(.demos, .racktitle, .measure .rack, .toggles, .sources, #linkForm) { display: none; }
+  .howto { left: 16px; top: 12px; right: 16px; }
   .howto p:not(.lead) { display: none; }
-  #empty .lead { font-size: 17px; }
-  .toggles { flex-direction: column; }
-  .rack { --cm: 2.7px; margin-inline: -16px; padding-inline: 16px; }
+  #empty .lead { font-size: 22px; }
+  .transport { gap: 0; margin-top: 0; padding: 4px 8px; }
+  .transport .icon, #btnRate { background: none; }
+  #btnRate { min-width: 48px; padding: 0; }
+  #timeLabel { font-size: 14px; }
+  .ratebar { display: none; margin: 0; padding: 0 8px 4px; }
+  .rates .ratebar { display: flex; }
+  .ratebar > span { display: none; }
+  #liveBar { position: fixed; inset: auto 0 calc(var(--nav) + var(--safe)); z-index: 5; gap: 8px; min-height: var(--bar); padding: 12px 16px; background: var(--page); box-shadow: 0 -6px 16px rgb(20 33 61 / .08); }
+  #liveBar button { font-size: 14px; }
+  body[data-tab=results] #hud { display: none; }
+  body.live .sources { position: static; order: 3; margin-inline: -16px; box-shadow: none; }
+  body.live .actionbar { position: static; padding: 0; box-shadow: none; min-height: 0; margin-block: 16px; }
+  .rack { --cm: 2.7px; margin: 0 -16px; padding-inline: 16px; }
   .sim .rack, .measure .rack { --cm: 2.7px; }
-  .sim .rack button, .measure .rack button { min-width: 60px; padding-inline: 4px; font-size: 14px; }
-  .phoneonly { display: inline; }
+  .sim .rack button, .measure .rack button { min-width: 64px; padding-inline: 4px; font-size: 14px; }
   .linkrow { flex-wrap: wrap; }
-  .linkrow input { flex: 1 1 100%; }
+  .linkrow input { flex: 1 1 100%; height: 48px; }
   .linkrow button { flex: 1; }
+  .chips { flex-wrap: nowrap; gap: 8px; margin: 8px -16px 16px; padding-inline: 16px; overflow-x: auto; scrollbar-width: none; }
+  .chips button { flex: none; min-height: 48px; padding: 4px 14px; background: var(--wash); font-size: 14px; text-decoration: none; }
+  h2 .state { display: block; margin-top: 4px; }
+  .fix { margin-bottom: 24px; }
+  .fix button { flex: 1; }
+  .fix > button { width: 100%; }
+
+  /* Results: the speed is the point. */
+  .measure .verdict, .partseg { display: none; }
+  .reading { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin: 8px 0; }
+  .reading > * { display: block; padding: 12px 0; text-align: left; background: none; }
+  .reading > button { padding-inline: 12px; background: var(--wash); }
+  .reading > .on { background: var(--card); }
+  .reading span { display: block; font-size: 16px; font-weight: 600; line-height: 24px; }
+  .reading b { display: block; font: 700 60px/64px var(--slab); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+  .reading > button b { font-size: clamp(36px, 12.5vw, 60px); }
+  .stats { margin: 16px -16px 16px; }
+  .stat { align-items: center; min-height: 48px; padding: 8px 16px; font-size: 16px; }
+  .row { margin: 24px 0; }
+  .row > button { flex: 1; }
+  .warnings { padding: 0; list-style: none; }
+  .warnings li { margin-bottom: 12px; }
+  .phone { display: none; }
+
+  /* Simulate */
+  .sim > section + section { margin-top: 48px; }
   .scene.plot { padding: 0 16px; }
-  .replayspeed { flex-wrap: wrap; gap: 0 8px; }
-  .replayspeed label { width: 100%; }
-  .replayspeed .seg { flex: 1; margin-left: -10px; }
-  .views .seg button { padding-inline: 9px; font-size: 15px; }
+  .dock { display: block; margin-top: 8px; }
+  .playbar .play { background: var(--ink); color: var(--page); width: 48px; }
+  .replayspeed { gap: 8px; }
+  .replayspeed label { flex: none; font-size: 14px; }
+  .replayspeed .seg { flex: 1; justify-content: space-between; }
+  .replayspeed .suffix { display: none; }
+  .replayspeed .seg button { padding-inline: 8px; }
+  .views .seg { width: calc(100% + 16px); margin-inline: -8px; justify-content: space-between; }
+  .views .seg button { padding-inline: 8px; font-size: 14px; }
+  .sim .verdict { font-size: 22px; }
   .underverdict { flex-direction: column; align-items: stretch; }
   .unitpick select { flex: 1; }
-  .controls, .simgrid { grid-template-columns: minmax(0, 1fr); gap: 34px; }
+  .controls, .simgrid { grid-template-columns: minmax(0, 1fr); gap: 40px; }
+  .bigspeed input[type=number] { height: 80px; font-size: 60px; }
+  .levels { gap: 8px; }
+  .levels button { min-height: 48px; padding: 4px 14px; background: var(--wash); font-size: 14px; text-decoration: none; }
+  .gen .primary { flex: 1 1 100%; }
   .factor { grid-template-columns: 128px 1fr 74px; gap: 8px; font-size: 14px; }
   .whatifs thead { display: none; }
   .whatifs table, .whatifs tbody { display: block; }
   .whatifs { margin-inline: -16px; }
   .whatifs tr { display: grid; grid-template-columns: 1fr auto; gap: 0 12px; padding: 12px 16px; }
   .whatifs td { padding: 0; }
+  .whatifs tr:not(.sel) .why { display: none; }
+  .whatifs .pick, .whatifs .apply { min-height: 32px; }
   .whatifs td:first-child { grid-column: 1 / -1; }
   .whatifs td:nth-child(2), .whatifs td:nth-child(4) { display: none; }
   .whatifs td:nth-child(3) { margin-top: 4px; text-align: left; font-weight: 700; }
   .whatifs td:nth-child(5) { margin-top: 4px; }
 }
-@media (max-width: 360px) {
-  .brand { font-size: 19px; }
-  .top .seg button { padding-inline: 7px; font-size: 14px; }
-  .views .seg button { padding-inline: 5px; font-size: 13px; }
-  .replayspeed .seg button { padding-inline: 6px; }
+@media (max-width: 640px) and (min-height: 600px) { #stageWrap { position: sticky; top: 0; z-index: 3; } }
+@media (max-width: 640px) and (prefers-color-scheme: dark) { .actionbar, .sources, #liveBar { box-shadow: 0 -6px 16px rgb(0 0 0 / .35); } }
+@media (max-width: 370px) {
+  .views .seg button, .replayspeed .seg button { padding-inline: 5px; }
+  .sources { gap: 6px; padding-inline: 12px; }
+  .sources > * { padding-inline: 9px; white-space: nowrap; }
 }

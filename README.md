@@ -24,10 +24,16 @@ If the phone can't connect, allow PowerShell through Windows Firewall, or run `s
 
 Every clip you upload, link or record is auto-tracked as soon as it loads (you can switch this off under the video).
 
-- **Camera shake / panning:** each frame's camera motion is measured to sub-pixel accuracy and cancelled before looking for movement.
+- **Camera shake, pans and zooms:** the camera's movement is worked out from the background and taken away, so the path stays true to the ground.
+- **Cuts:** when a clip cuts to another camera, each shot is tracked by itself.
+- **Not sure:** if the thing it followed might not be the ball, the app says so instead of just giving a speed. Pause where you can see the ball and press *Tap the ball* to point it out.
 - **Watermarks, scrolling tickers, scoreboards, clocks, flags, crowds:** spots that keep moving in the same place for the whole clip are found and ignored automatically. You can also draw your own *ignore areas* on the Track tab.
 - **Show what the tracker sees:** while tracking, this shows only the moving pixels (yellow) and the ignored areas (red). Afterwards it dims everything except a spotlight on the ball.
 - **Clip speed:** 0.05× to 4×, under the video. It only affects the clip.
+
+### TV highlights
+
+Highlights are hard to measure. Most shots are filmed from behind the pitcher or bowler, so the ball travels along the camera's view and its real speed can't be seen. It's often only a pixel or two wide, and replays are slowed down by an unknown amount. Side-on footage at normal speed, with a known distance in view, is what works.
 
 ## Hits off the bat: cricket, baseball and softball
 
@@ -42,6 +48,10 @@ With a cricket ball, baseball or softball selected, the app looks for the ball b
 Untick *Look for hits off the bat* to treat everything as a plain throw.
 
 The usual pitch lengths are on the Scale tab: 20.12 m for cricket, 18.44 m from a baseball mound to the plate, and 13.11 m from the softball circle to the plate. Youth distances are shorter, so type in your own.
+
+## On a phone
+
+All five screens (Clip, Scale, Track, Results, Simulate) are in the bar at the bottom, with each screen's main button just above it. The video stays at the top while you scroll. Tap *1×* beside the clip's time to change the playback speed.
 
 ## Simulate
 

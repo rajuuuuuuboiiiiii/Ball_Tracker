@@ -11,7 +11,7 @@
   <link rel="preload" href="fonts/besley.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body data-tab="setup">
   <header class="top wrap">
     <span class="brand">Throw Tracker</span>
     <nav class="mode" id="modeNav" aria-label="Main">
@@ -26,12 +26,16 @@
   <main id="measure" class="measure wrap">
     <div class="viewer">
       <div id="secureWarn" class="note" hidden></div>
-      <section class="sources" aria-label="Get a clip">
-        <label class="src primary">Open a video<input id="fileInput" type="file" accept="video/*" class="vh"></label>
-        <button id="btnCamera">Use the camera</button>
-        <button id="btnLink">Paste a link</button>
-        <button id="btnDemo" class="textbtn">Try the demo clip</button>
-        <button id="btnDemoHit" class="textbtn batgame">Try the batting demo</button>
+      <section class="getclip" aria-label="Get a clip">
+        <div class="sources">
+          <label class="src primary">Open a video<input id="fileInput" type="file" accept="video/*" class="vh"></label>
+          <button id="btnCamera"><svg class="phoneonly" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.500"/></svg><span><span class="wideonly">Use the </span>camera</span></button>
+          <button id="btnLink"><svg class="phoneonly" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 14 4-4M9 9l-3 3a4 4 0 0 0 6 6l2-2M15 15l3-3a4 4 0 0 0-6-6l-2 2"/></svg><span><span class="wideonly">Paste a </span>link</span></button>
+        </div>
+        <div class="demos">
+          <button id="btnDemo" class="textbtn">Try the demo clip</button>
+          <button id="btnDemoHit" class="textbtn batgame">Try the batting demo</button>
+        </div>
       </section>
       <form id="linkForm" class="linkrow" hidden>
         <input id="linkInput" type="url" aria-label="Video link" placeholder="https://" required>
@@ -68,6 +72,7 @@
           <input id="scrub" type="range" min="0" max="1000" value="0" step="1" aria-label="Position in the clip">
           <button id="btnNext" class="icon" aria-label="Next frame"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v14l9-7zM17 5h2v14h-2z"/></svg></button>
           <span id="timeLabel" class="num">0.00s</span>
+          <button id="btnRate" class="phoneonly num" aria-expanded="false" aria-controls="rateBar" aria-label="Playback speed">1×</button>
         </div>
         <div id="rateBar" class="ratebar" hidden>
           <span>Clip speed</span>
@@ -76,12 +81,13 @@
           </div>
         </div>
         <div id="liveBar" class="transport" hidden>
-          <button id="btnLive" class="primary">Start live radar</button>
+          <button id="btnLive" class="primary">Start radar</button>
           <button id="btnRecord">Record clip</button>
-          <button id="btnFlip">Switch camera</button>
+          <button id="btnFlip">Switch<span class="wideonly"> camera</span></button>
         </div>
       </section>
 
+      <h2 class="phoneonly racktitle">What’s being thrown</h2>
       <div class="rack" id="presetRack" role="group" aria-label="What was thrown"></div>
 
       <div class="toggles">
@@ -142,7 +148,7 @@
           <span class="inrow"><input id="scaleLen" type="number" step="0.01" min="0" value="20.12"><select id="lenUnit" aria-label="Length unit"><option value="m">m</option><option value="ft">ft</option><option value="yd">yd</option></select></span>
         </label>
         <div class="chips" id="lenChips"></div>
-        <button id="btnScale" class="primary">Draw the line</button>
+        <div class="actionbar"><button id="btnScale" class="primary">Draw the line</button></div>
 
         <h2>Where the ground is <span class="state" id="fieldState"></span></h2>
         <p>Tap the four corners of a rectangle on the ground: far left, far right, near right, near left. If you skip this, zones are a grid over the picture.</p>
@@ -159,7 +165,7 @@
 
       <section class="panel" data-panel="track" hidden>
         <div id="fileTrack">
-          <button id="btnAnalyze" class="primary big">Track the ball</button>
+          <div class="actionbar"><button id="btnAnalyze" class="primary big">Track the ball</button></div>
           <p>Every frame is checked. Camera shake is cancelled, and watermarks, tickers, clocks and crowds are ignored.</p>
 
           <h2>If it follows the wrong thing</h2>
@@ -184,10 +190,16 @@
       </section>
 
       <section class="panel" data-panel="results" hidden>
-        <p id="noResult">No throw measured yet. Open a clip, then press Track the ball.</p>
+        <div id="noResult">
+          <h2 class="phoneonly">No throw measured yet</h2>
+          <p><span class="wideonly">No throw measured yet. </span>Open a clip, then press Track the ball.</p>
+          <div class="row phoneonly"><button data-go="setup" class="primary">Get a clip</button></div>
+        </div>
         <div id="result" hidden>
+          <div id="unsure" class="note unsure" role="status" hidden><p></p><button id="btnPoint">Tap the ball</button></div>
           <div class="trackNav" id="trackNav"><button id="btnTrackPrev" class="icon" aria-label="Previous object"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5v14L7 12z"/></svg></button><span id="trackLabel"></span><button id="btnTrackNext" class="icon" aria-label="Next object"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l9-7z"/></svg></button></div>
           <p class="verdict" id="verdict"></p>
+          <div class="reading" id="reading" role="group" aria-label="Measured speed"></div>
           <p id="rScaleNote" class="hint"></p>
           <div class="seg partseg" id="partSeg" role="group" aria-label="Which part to show" hidden><button data-part="ball">Delivery</button><button data-part="hit">Off the bat</button></div>
           <div class="stats" id="stats"></div>
@@ -198,7 +210,7 @@
             <canvas id="minimap" height="240" role="img" aria-label="Start, landing and end zones on the field"></canvas>
           </div>
           <div class="row">
-            <button id="btnToSim" class="primary">Simulate this throw</button>
+            <div class="actionbar"><button id="btnToSim" class="primary">Simulate this throw</button></div>
             <button id="btnCsv">Save as CSV</button>
             <button id="btnJson">Save as JSON</button>
           </div>
@@ -218,8 +230,10 @@
 
       <div class="wrap">
         <div class="dock">
+          <div class="playbar actionbar">
           <button id="btnSimPlay" class="icon play" aria-label="Play the flight"><svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.500v15l12-7.500z"/></svg><svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg></button>
           <input id="simScrub" type="range" min="0" max="1000" value="0" step="1" aria-label="Position in the flight">
+          </div>
           <div class="replayspeed">
             <label for="simRate">Replay speed</label>
             <div class="seg" id="simRateSeg" role="group" aria-label="Replay speed presets"><button data-r="0.1">0.1×</button><button data-r="0.25">¼×</button><button data-r="0.5">½×</button><button data-r="1">1×</button><button data-r="2">2×</button></div>
@@ -369,6 +383,14 @@
       <div id="equations" class="eq"></div>
     </section>
   </main>
+
+  <nav class="bottomnav" id="bottomNav" aria-label="Screens">
+    <button data-go="setup" class="on" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3z"/><path d="m10 9 5 3-5 3z"/></svg>Clip</button>
+    <button data-go="calib"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8h20v8H2zM7 8v4M12 8v5M17 8v4"/></svg>Scale</button>
+    <button data-go="track"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><circle cx="12" cy="12" r="3"/></svg>Track</button>
+    <button data-go="results"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a9 9 0 1 1 16 0M12 14l4-5"/></svg>Results</button>
+    <button data-go="sim"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 20h20M4 16C7 5 15 4 19 13"/><circle cx="19.500" cy="15" r="1.500"/></svg>Simulate</button>
+  </nav>
 
   <canvas id="proc" hidden></canvas>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" defer></script>

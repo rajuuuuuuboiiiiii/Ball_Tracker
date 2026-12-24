@@ -1,5 +1,5 @@
-import { Tracker, splitAtJumps } from './tracker.js';
-import { analyzeTrack, scoreTrack, trimLeadIn, homography, applyH, localVelocities, polyfit } from './analysis.js';
+import { Tracker, splitAtJumps, addFlights } from './tracker.js';
+import { analyzeTrack, scoreTrack, flightLike, trimLeadIn, homography, applyH, localVelocities, polyfit } from './analysis.js';
 import { splitAtBat, findPlays, offTheBat } from './batting.js';
 import { demo } from './demo.js';
 import { initSim, refreshSim, simFromVideo, carryFrom } from './simui.js';
@@ -182,7 +182,7 @@ video.addEventListener('error', () => {
 
 function resetAnalysis() {
   R.seed = null; R.trimA = null; R.trimB = null; R.manual = []; R.tracks = []; R.result = null; R.liveActive = [];
-  R.raw = null; R.hitMark = null; R.play = null; R.recent = [];
+  R.raw = null; R.cam = null; R.cuts = 0; R.hitMark = null; R.play = null; R.recent = [];
   R.autoMask = null; R.isoImage = null;
   updateTrackLabels(); renderResult();
 }
@@ -200,6 +200,7 @@ function loadSrc(src, crossOrigin) {
   $('transport').hidden = false;
   $('rateBar').hidden = false;
   $('liveBar').hidden = true;
+  document.body.classList.remove('live');
   $('hud').hidden = true;
   $('fileTrack').hidden = false;
   $('liveTrack').hidden = true;
@@ -232,6 +233,7 @@ async function startCamera() {
   $('transport').hidden = true;
   $('rateBar').hidden = true;
   $('liveBar').hidden = false;
+  document.body.classList.add('live');
   $('fileTrack').hidden = true;
   $('liveTrack').hidden = false;
   $('hudSub').textContent = fr ? `camera ${Math.round(fr)} fps` : '';
@@ -246,10 +248,31 @@ function stopCamera() {
 
 // ---------- auto analysis of a clip ----------
 function toVideoPts(tr, sc) {
-  return trimLeadIn(tr.pts).map(p => ({ mt: p.t, x: p.x / sc, y: p.y / sc, size: p.minor / sc }));
+  // x, y are places in the scene; sx, sy where that was on screen, and cs the camera's zoom at the time.
+  return trimLeadIn(tr.pts).map(p => ({ steady: p.steady, sure: p.sure, mt: p.t, x: p.x / sc, y: p.y / sc, size: p.minor * p.cs / sc, sx: p.sx / sc, sy: p.sy / sc, cs: p.cs }));
+}
+
+// Put a track in the picture's own coordinates, as the camera stood when it began. If the camera then
+// pans or zooms, the path stays true to the ground and speeds don't include the camera's movement.
+function anchor(tr) {
+  const q = tr.pts[0];
+  if (q.cs == null) return tr;
+  const at = p => ({ mt: p.mt, x: (p.x - q.x) / q.cs + q.sx, y: (p.y - q.y) / q.cs + q.sy, size: (p.size || 0) / q.cs });
+  const list = pts => pts && pts.map(at);
+  const sure = tr.manual || tr.pointed ? 1 : Math.min(...[tr.ball, tr.hit || tr.pts].filter(Boolean).map(l => (l[0].sure ?? 1) * flightLike(l)));
+  return { ...tr, sure, pts: list(tr.pts), ball: list(tr.ball), hit: list(tr.hit), contact: tr.contact && at(tr.contact), from: { s: q.cs, x: q.x - q.sx * q.cs, y: q.y - q.sy * q.cs, mt: q.mt } };
+}
+// The camera's position at a moment in the clip.
+function camAt(mt) {
+  const C = R.cam;
+  if (!C || !C.length) return null;
+  let lo = 0, hi = C.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (C[m].mt <= mt + 0.002) lo = m; else hi = m - 1; }
+  return C[lo];
 }
 
 async function analyze() {
+  if (R.source !== 'file' && !R.analyzing) flash('Open a clip first.');
   if (R.source !== 'file' || R.analyzing || !R.vw) return;
   setManual(false);
   R.analyzing = true; R.cancel = false;
@@ -265,7 +288,7 @@ async function analyze() {
   const protect = R.seed ? { x: R.seed.x * sc, y: R.seed.y * sc, r: 0.05 * Math.max(pw, ph) } : null;
   const tracker = new Tracker(pw, ph, { threshold: S.thresh, maxAreaFrac: S.maxSize / 100, ignore: ignoreMask(pw, ph), protect, stabilize: S.stabilize });
   const tA = R.trimA ?? 0, tB = R.trimB ?? video.duration;
-  const frameTimes = [], frameBlobs = [];
+  const frameTimes = [], frameBlobs = [], cam = [];
   R.autoMask = null;
   $('progress').hidden = false;
   $('btnAnalyze').disabled = true;
@@ -276,9 +299,10 @@ async function analyze() {
     pctx.drawImage(video, 0, 0, pw, ph);
     const blobs = tracker.detect(pctx.getImageData(0, 0, pw, ph).data, mt);
     frameTimes.push(mt);
-    frameBlobs.push({ t: mt, blobs });
+    frameBlobs.push({ t: mt, blobs, cut: tracker.cut });
+    cam.push({ mt, s: tracker.cam.s, x: tracker.cam.x / sc, y: tracker.cam.y / sc, shot: tracker.cuts.length });
     if (S.isoView) updateIsoImage(tracker, pw, ph);
-    R.debugBlobs = blobs.map(b => ({ x: b.x / sc, y: b.y / sc, r: Math.max(2, b.major / sc / 2) }));
+    R.debugBlobs = blobs.map(b => ({ x: b.sx / sc, y: b.sy / sc, r: Math.max(2, b.major / sc / 2) }));
     const f = Math.max(0, Math.min(1, (mt - tA) / Math.max(1e-6, tB - tA)));
     $('progress').querySelector('i').style.width = (f * 100).toFixed(1) + '%';
     $('progressText').textContent = `${Math.round(f * 100)}%`;
@@ -342,9 +366,15 @@ async function analyze() {
   tracker.buildOverlay();
   R.autoMask = tracker.overlay ? { w: pw, h: ph, data: tracker.overlay, frac: tracker.overlayFrac } : null;
   R.isoImage = null;
-  for (const f of frameBlobs) tracker.associate(tracker.filterBlobs(f.blobs), f.t);
+  for (const f of frameBlobs) {
+    if (f.cut) tracker.endScene();
+    f.blobs = tracker.filterBlobs(f.blobs);
+    tracker.associate(f.blobs, f.t);
+  }
+  R.cam = cam;
+  R.cuts = tracker.cuts.length;
 
-  R.raw = { tracks: tracker.finish(), sc, big: Math.max(pw, ph) };
+  R.raw = { tracks: addFlights(tracker.finish(), frameBlobs, Math.max(pw, ph)), sc, big: Math.max(pw, ph) };
 
   R.liveActive = []; R.debugBlobs = null;
   R.analyzing = false;
@@ -366,8 +396,10 @@ function buildTracks() {
   const diag = Math.hypot(R.vw, R.vh);
   let tracks, pieces = [];
   if (raw.manual) {
-    tracks = [{ pts: raw.manual, slow: S.slow, manual: true, score: 1 }];
-    if (batting()) pieces = splitAtBat(raw.manual, Math.max(R.vw, R.vh));
+    // Taps are places on the screen; allow for the camera moving between them.
+    const taps = raw.manual.map(p => { const C = camAt(p.mt); return C ? { ...p, x: C.s * p.x + C.x, y: C.s * p.y + C.y, sx: p.x, sy: p.y, cs: C.s } : p; });
+    tracks = [{ pts: taps, slow: S.slow, manual: true, score: 1 }];
+    if (batting()) pieces = splitAtBat(taps, Math.max(R.vw, R.vh));
   } else {
     tracks = raw.tracks
       .map(tr => ({ pts: toVideoPts(tr, raw.sc), slow: S.slow }))
@@ -383,11 +415,13 @@ function buildTracks() {
     const seed = R.seed;
     for (const tr of tracks) {
       const near = tr.pts.filter(p => Math.abs(p.mt - seed.mt) < 0.25);
-      tr.seedDist = near.length ? Math.min(...near.map(p => dist(p, seed))) : Infinity;
+      tr.seedDist = near.length ? Math.min(...near.map(p => dist({ x: p.sx ?? p.x, y: p.sy ?? p.y }, seed))) : Infinity;
     }
+    for (const tr of tracks) tr.pointed = tr.seedDist < 0.06 * diag;
     tracks.sort((a, b) => ((a.seedDist < 0.06 * diag ? 0 : 1) - (b.seedDist < 0.06 * diag ? 0 : 1)) || b.score - a.score);
   } else tracks.sort((a, b) => b.score - a.score);
-  R.tracks = tracks.slice(0, 10);
+  R.tracks = tracks.slice(0, 10).map(anchor);
+  R.fresh = true;
   computeResult();
 }
 const playTrack = (p, slow, manual) => ({
@@ -558,7 +592,7 @@ function stopLive() {
   R.live = false;
   R.liveActive = [];
   R.isoImage = null;
-  $('btnLive').textContent = 'Start live radar';
+  $('btnLive').textContent = 'Start radar';
   $('btnLive').classList.add('primary');
 }
 
@@ -572,7 +606,7 @@ function liveHit(parts, sc, big) {
   const play = findPlays(R.recent, { big: Math.max(R.vw, R.vh) }).find(p => fresh.includes(p.from[1]));
   if (!play) return false;
   R.recent = R.recent.filter(p => !play.from.includes(p));
-  R.tracks = [playTrack(play, 1)];
+  R.tracks = [anchor(playTrack(play, 1))];
   R.trackIdx = 0; R.part = 'hit';
   computeResult();
   if (!R.play || !R.play.ball) return false;
@@ -606,7 +640,7 @@ function startLive() {
     if (!piece) return;
     const pts = toVideoPts({ pts: piece }, sc);
     if (pts.length < 6 || dist(pts[0], pts[pts.length - 1]) < 0.08 * diag || scoreTrack(pts) <= 0) return;
-    R.tracks = [{ pts, slow: 1, score: scoreTrack(pts) }];
+    R.tracks = [anchor({ pts, slow: 1, score: scoreTrack(pts) })];
     R.trackIdx = 0;
     computeResult();
     const res = R.result;
@@ -627,7 +661,7 @@ function startLive() {
       pctx.drawImage(video, 0, 0, pw, ph);
       tracker.process(pctx.getImageData(0, 0, pw, ph).data, t);
       if (S.isoView) updateIsoImage(tracker, pw, ph); else R.isoImage = null;
-      R.liveActive = tracker.active.filter(tr => tr.pts.length >= 3).map(tr => ({ pts: toVideoPts(tr, sc) }));
+      R.liveActive = tracker.active.filter(tr => tr.pts.length >= 3).map(tr => anchor({ pts: toVideoPts(tr, sc) }));
       if (performance.now() > R.hudHold) {
         const best = R.liveActive.sort((a, b) => b.pts.length - a.pts.length)[0];
         if (best && best.pts.length >= 4) {
@@ -715,7 +749,7 @@ async function makeDemo(kind) {
 function layoutStage() {
   if ($('measure').hidden) return; // no size while the simulator is open
   const ratio = R.vw && R.vh ? R.vw / R.vh : 16 / 9;
-  const maxW = stage.parentElement.clientWidth, maxH = window.innerHeight * 0.62;
+  const maxW = stage.parentElement.clientWidth, maxH = window.innerHeight * (window.innerWidth <= 640 ? 0.4 : 0.62);
   const w = Math.min(maxW, maxH * ratio);
   stage.style.width = w + 'px';
   stage.style.height = w / ratio + 'px';
@@ -872,7 +906,17 @@ function drawPlay(u) {
 function drawResult(u) {
   const res = R.result;
   if (!res) return;
+  // Move the path with the scene as the camera pans or zooms, and hide it in other shots.
+  const tr = R.tracks[R.trackIdx], from = R.source === 'file' && tr && tr.from, now = from && camAt(video.currentTime);
+  if (now && camAt(from.mt).shot !== now.shot) return;
+  octx.save();
+  if (now) {
+    const k = from.s / now.s;
+    octx.transform(k, 0, 0, k, (from.x - now.x) / now.s, (from.y - now.y) / now.s);
+    u /= k;
+  }
   if (R.play) drawPlay(u);
+
   else {
     drawPath(res, u, '#ffd23f');
     drawLanding(res, u);
@@ -885,10 +929,10 @@ function drawResult(u) {
   }
 
   if (R.source === 'file') {
-    const tr = R.tracks[R.trackIdx];
     const p = tr && trackPosAt(tr.pts, video.currentTime);
     if (p) { octx.beginPath(); octx.arc(p.x, p.y, 12 * u, 0, Math.PI * 2); octx.strokeStyle = '#ffd23f'; octx.lineWidth = 2.5 * u; octx.stroke(); }
   }
+  octx.restore();
 }
 
 function drawLive(u) {
@@ -951,6 +995,38 @@ function playTiles(res, zoneText) {
   ];
 }
 
+// The speeds themselves, as the largest thing on a phone. They count up once, when a clip has just been measured.
+let counting = 0;
+function showReading(parts, part) {
+  const split = s => s.match(/^([\d.,]+)\s*(.*)$/) || [s, s, ''];
+  const box = $('reading'), one = parts.length < 2;
+  box.innerHTML = parts.map(([id, name, r]) => {
+    const [, n, unit] = split(fmtSpeed(r.releaseSpeed, r)), on = id === part, tag = one ? 'div' : 'button';
+    return `<${tag}${one ? '' : ` data-part="${id}" aria-pressed="${on}"`} class="${on && !one ? 'on' : ''}"><span>${name}</span><b>${n}</b><span>${unit}</span></${tag}>`;
+  }).join('');
+  const was = R.fresh;
+  R.fresh = false;
+  clearInterval(counting);
+  if (!was || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const nums = [...box.querySelectorAll('b')].map(el => ({ el, text: el.textContent, to: parseFloat(el.textContent.replace(/,/g, '')), dp: (el.textContent.split('.')[1] || '').length }));
+  const t0 = performance.now();
+  counting = setInterval(() => {
+    const k = Math.min(1, (performance.now() - t0) / 600), e = 1 - (1 - k) ** 3;
+    for (const n of nums) n.el.textContent = k < 1 ? (n.to * e).toFixed(n.dp) : n.text;
+    if (k === 1) clearInterval(counting);
+  }, 16);
+}
+
+// Say so when the thing that was followed might not be the ball.
+function showDoubt(res) {
+  const tr = R.tracks[R.trackIdx], sure = tr && tr.sure != null ? tr.sure : 1, doubt = R.source === 'file' && !res.manual && sure < 0.7;
+  $('unsure').hidden = !doubt;
+  $('result').classList.toggle('doubtful', doubt && sure < 0.3);
+  if (doubt) $('unsure').firstElementChild.textContent = sure < 0.3
+    ? 'Couldn’t pick out the ball. This is the closest match, so don’t trust the speed. Pause where you can see the ball and tap it.'
+    : 'This might not be the ball. Play the clip and check the line follows it. If it doesn’t, pause where you can see the ball and tap it.';
+}
+
 function renderResult() {
   const res = R.result;
   $('result').hidden = !res;
@@ -961,6 +1037,8 @@ function renderResult() {
   $('trackLabel').textContent = `Object ${R.trackIdx + 1} of ${n}`;
   const play = R.play, b = play && play.ball, fast = r => `<span>${fmtSpeed(r.releaseSpeed, r)}</span>`;
   $('verdict').innerHTML = !play ? `Released at ${fast(res)}` : b ? `${game().threw} at ${fast(b)}, hit at ${fast(play.hit)}` : `Hit at ${fast(play.hit)}`;
+  showReading(play ? (b ? [['ball', game().threw, b], ['hit', 'Off the bat', play.hit]] : [['hit', 'Off the bat', play.hit]]) : [['', 'Released at', res]], res.part);
+  showDoubt(res);
   $('partSeg').hidden = !b;
   $('partSeg').firstElementChild.textContent = game().part;
   $('partSeg').querySelectorAll('button').forEach(x => { const on = x.dataset.part === res.part; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
@@ -988,6 +1066,9 @@ function renderResult() {
   if ((+S.fps || 30) < 50 && !res.manual) w.push(`Clip is ~${S.fps} fps. 60–240 fps (slow-mo) gives much better speeds for fast balls; set the slow-motion factor if needed.`);
   if (R.autoMask && R.autoMask.frac > 0.001 && !res.manual) w.push(`Ignored ${(R.autoMask.frac * 100).toFixed(1)}% of the frame that kept moving all clip long (watermarks, tickers, crowd, flags).${S.isoView ? ' It’s tinted red on the video.' : ' Turn on “Show what the tracker sees” to view it.'}`);
   if (res.points.length < 8) w.push('Only a few positions were tracked, so numbers may be off. Trim to the throw or track it by hand.');
+  if (R.cuts && R.source === 'file') w.push(`This clip cuts between cameras (${R.cuts} cut${R.cuts > 1 ? 's' : ''}). Each shot is tracked by itself. TV shots are mostly from behind the ${S.preset in BAT_GAMES ? game().by : 'thrower'}, where the speed can’t be measured; use a side-on replay played at normal speed.`);
+  const size = l => median(l.map(p => p.size).filter(Boolean)), q = Math.max(2, res.points.length >> 2), grow = size(res.points.slice(-q)) / size(res.points.slice(0, q));
+  if (!res.manual && res.points.length >= 8 && (grow > 1.7 || grow < 0.59)) w.push(`The ball gets ${grow > 1 ? 'bigger' : 'smaller'} along its path, so it was moving ${grow > 1 ? 'towards' : 'away from'} the camera. Its real speed was higher than this.`);
   w.push('Speeds are measured across the camera’s view. Film side-on to the throw, with the scale line at the same distance as the ball’s path.');
   if (res.part === 'hit') w.push('A ball hit towards or away from the camera reads slower than it really was, because only movement across the picture can be seen.');
   if (res.carry != null) w.push('The carry is worked out from the speed and angle off the bat, using the air set in Simulate and no spin.' + (S.preset === 'cricket' ? '' : ' Backspin off the bat can carry a real hit further.') + (res.contactHeight == null ? ' It assumes the ball was hit 0.8 m off the ground.' : ''));
@@ -1140,7 +1221,9 @@ function exportJson() {
 }
 
 // ---------- tabs, inputs ----------
+const phone = matchMedia('(max-width: 640px)');
 function switchTab(name) {
+  const was = R.tab;
   R.tab = name;
   const sim = name === 'sim';
   if (!sim) R.lastTab = name;
@@ -1152,7 +1235,14 @@ function switchTab(name) {
   });
   if (sim && R.source === 'file' && !R.analyzing) video.pause();
   if (!sim) layoutStage();
+  if (phone.matches && was !== name) window.scrollTo(0, 0);
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  document.querySelectorAll('#bottomNav button').forEach(b => {
+    const on = b.dataset.go === name;
+    b.classList.toggle('on', on);
+    if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  document.body.dataset.tab = name;
   document.querySelectorAll('.panel').forEach(p => { p.hidden = p.dataset.panel !== name; });
   if (name === 'results' && R.result) renderResult();
   if (name === 'sim') refreshSim();
@@ -1237,6 +1327,12 @@ function onTap(p) {
   } else if (mode === 'seed') {
     R.seed = { mt: R.source === 'file' ? video.currentTime : 0, x: p.x, y: p.y };
     R.mode = 'none'; banner(''); updateTrackLabels();
+    // If the clip has been tracked already, pick out the object that was pointed at.
+    if (R.raw && !R.raw.manual) {
+      buildTracks();
+      if (R.tracks[0] && R.tracks[0].pointed) switchTab('results');
+      else flash('Nothing was followed right there. Try a frame where the ball is clear of people, or track it by hand.', 8000);
+    }
   } else if (mode === 'manual') {
     R.manual.push({ mt: video.currentTime, x: p.x, y: p.y, size: 0 });
     updateTrackLabels();
@@ -1316,6 +1412,8 @@ document.querySelectorAll('#unitSeg button').forEach(b => b.addEventListener('cl
 }));
 document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
 document.querySelectorAll('#modeNav button').forEach(b => b.addEventListener('click', () => { switchTab(b.dataset.mode === 'sim' ? 'sim' : R.lastTab); window.scrollTo(0, 0); }));
+document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.go)));
+$('btnPoint').addEventListener('click', () => { switchTab('track'); setMode('seed'); });
 $('btnToSim').addEventListener('click', () => { switchTab('sim'); simFromVideo(); window.scrollTo(0, 0); });
 
 $('btnCamera').addEventListener('click', startCamera);
@@ -1348,7 +1446,12 @@ video.addEventListener('play', () => { $('btnPlay').classList.add('playing'); $(
 video.addEventListener('pause', () => { $('btnPlay').classList.remove('playing'); $('btnPlay').setAttribute('aria-label', 'Play'); setDirty(); });
 $('btnPrev').addEventListener('click', () => stepFrame(-1));
 $('btnNext').addEventListener('click', () => stepFrame(1));
-const syncRate = () => document.querySelectorAll('#rateSeg button').forEach(b => b.classList.toggle('on', +b.dataset.r === S.rate));
+const syncRate = () => document.querySelectorAll('#rateSeg button').forEach(b => {
+  const on = +b.dataset.r === S.rate;
+  b.classList.toggle('on', on);
+  if (on) $('btnRate').textContent = b.textContent;
+});
+$('btnRate').addEventListener('click', () => $('btnRate').setAttribute('aria-expanded', $('stageWrap').classList.toggle('rates')));
 $('rateSeg').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   S.rate = +b.dataset.r; save(); syncRate();
@@ -1363,7 +1466,7 @@ bindChk('isoChk', 'isoView', () => { if (!S.isoView) R.isoImage = null; });
 bindChk('stabChk', 'stabilize');
 bindChk('autoChk', 'autoTrack');
 bindChk('batChk', 'batting', () => { syncInputs(); rebuild(); });
-$('partSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { R.part = b.dataset.part; computeResult(); } });
+for (const id of ['partSeg', 'reading']) $(id).addEventListener('click', e => { const b = e.target.closest('button'); if (b) { R.part = b.dataset.part; computeResult(); } });
 $('btnHitMark').addEventListener('click', () => {
   if (R.source !== 'file') { flash('Open a clip first.'); return; }
   video.pause();

@@ -1,6 +1,6 @@
 // Finds a ball being hit off the bat: which track is the delivery, which is the hit, and where
 // and when the two meet. Points are {mt, x, y, size}: clip time in seconds, video pixels.
-import { polyfit, scoreTrack } from './analysis.js';
+import { polyfit, scoreTrack, flightLike } from './analysis.js';
 
 const MAX_GAP = 0.35; // real seconds the ball may be hidden behind the bat and batter
 const len = v => Math.hypot(v.x, v.y);
@@ -140,6 +140,8 @@ export function findPlays(pieces, { big, slow = 1, mark = null, minPts = 4 }) {
       if (gap <= 0 || gap / slow > MAX_GAP) continue;
       if (mark != null && (P[P.length - 1].mt > mark || Q[0].mt < mark)) continue;
       if (span(Q) < 0.06 * big || !leavesStraight(Q, big)) continue;
+      // Specks joined up by chance make zigzags; a ball doesn't.
+      if (Math.min(flightLike(P), flightLike(Q)) < 0.5) continue;
       const sP = median(P.map(p => p.size || 0)), sQ = median(Q.map(p => p.size || 0));
       if (sP && sQ && Math.max(sP, sQ) / Math.min(sP, sQ) > 3) continue;
       const A = endLine(P, true, big), B = endLine(Q, false, big);
@@ -198,8 +200,12 @@ export function offTheBat(pts, contact, slow, ballistic) {
       const w = pts.slice(k, Math.min(n, N)), t = ts.slice(k, Math.min(n, N)), deg = w.length >= 5 ? 2 : 1;
       const fx = polyfit(t, w.map(p => p.x), deg), fy = polyfit(t, w.map(p => p.y), deg);
       const rms = Math.sqrt(w.reduce((s, p, i) => s + (fx.at(t[i]) - p.x) ** 2 + (fy.at(t[i]) - p.y) ** 2, 0) / w.length);
-      if (!best || rms < best.rms) best = { rms, x: fx.d(t[0]), y: fy.d(t[0]) };
-      if (rms <= ok) return best;
+      // A short stretch can look smooth by luck. Failing a long smooth one, settle for the stretch that pins
+      // the speed down best: a small error over a long time.
+      const good = rms <= ok && (n >= 12 || n >= N);
+      const doubt = rms / ((t[t.length - 1] - t[0]) * Math.sqrt(Math.max(1, w.length - 3)));
+      if (!best || doubt < best.doubt || good) best = { doubt, x: fx.d(t[0]), y: fy.d(t[0]) };
+      if (good) return best;
     }
     if (n <= 6 || N <= 6) return best;
   }

@@ -128,8 +128,24 @@ export function scoreTrack(pts) {
   let L = 0;
   for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
   if (L <= 0) return 0;
-  return D * Math.sqrt(pts.length) * (0.3 + D / L);
+  return D * Math.sqrt(pts.length) * (0.3 + D / L) * flightLike(pts) ** 2 * (pts[0].steady ?? 1);
 }
+
+// 0 to 1: does it move the way one object in flight does? Specks that were joined up by chance jump
+// about around any smooth curve, and go missing for much of the time.
+export function flightLike(pts) {
+  const n = pts.length, T = pts.map(p => p.t ?? p.mt), step = [], dt = [];
+  for (let i = 1; i < n; i++) { step.push(Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)); dt.push(T[i] - T[i - 1]); }
+  const w = Math.min(7, n), off = [];
+  for (let i = 0; i + w <= n; i += 2) {
+    const q = pts.slice(i, i + w), ts = T.slice(i, i + w), fx = polyfit(ts, q.map(p => p.x), 2), fy = polyfit(ts, q.map(p => p.y), 2);
+    off.push(Math.sqrt(q.reduce((s, p, j) => s + (fx.at(ts[j]) - p.x) ** 2 + (fy.at(ts[j]) - p.y) ** 2, 0) / (w - 3)));
+  }
+  const allow = 0.1 * median(step) + 0.25 * median(pts.map(p => p.size ?? p.minor ?? 0)) + 1;
+  const seen = Math.min(1, (n - 1) * quantile(dt, 0.2) / (T[n - 1] - T[0] || 1));
+  return seen / (1 + (median(off) / allow) ** 2);
+}
+
 
 // pts: [{t, x, y, size}]; cfg: {ppm, ballistic}
 export function analyzeTrack(rawPts, cfg) {
